@@ -8,6 +8,8 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test:integrity": "node scripts/run-integrity-tests.mjs",
+    "test:debugging": "node scripts/run-debugging-tests.mjs",
+    "test:system-design": "node scripts/run-system-design-tests.mjs",
     "resume:pdf-samples": "esbuild scripts/render-sample-resume.tsx --bundle --platform=node --format=cjs --outfile=tmp/render-sample-resume.cjs --external:@react-pdf/renderer && node tmp/render-sample-resume.cjs",
     "resume:pdf-verify": "node scripts/verify-resume-pdf.mjs"
   },
@@ -20,6 +22,7 @@
     "@react-pdf/renderer": "^4.9.0",
     "@react-three/drei": "^9.96.1",
     "@react-three/fiber": "^8.15.19",
+    "@xyflow/react": "^13.1.0",
     "axios": "^1.6.7",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",

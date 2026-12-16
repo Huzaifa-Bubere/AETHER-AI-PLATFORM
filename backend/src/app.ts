@@ -28,6 +28,8 @@ import adaptiveInterviewRoutes from './routes/adaptiveInterview.routes';
 import ragRoutes from './routes/rag';
 import codingRoutes from './coding/routes/coding.routes';
 import codingAdminRoutes from './coding/routes/coding.admin.routes';
+import debuggingRoutes from './debugging/routes/debugging.routes';
+import debuggingAdminRoutes from './debugging/routes/debugging.admin.routes';
 import integrityRoutes from './integrity/integrity.service';
 import careerRoutes from './career/routes/career.routes';
 import careerAdminRoutes from './career/routes/careerAdmin.routes';
@@ -37,6 +39,10 @@ import dashboardRoutes from './routes/dashboard';
 import profileRoutes from './routes/profile';
 import jobsRoutes from './jobs/routes/jobs.routes';
 import groupDiscussionRoutes from './groupDiscussion/routes/groupDiscussion.routes';
+import systemDesignRoutes from './systemDesign/routes/systemDesign.routes';
+import systemDesignAdminRoutes from './systemDesign/routes/systemDesign.admin.routes';
+import featureDeploymentRoutes from './featureDeployment/routes/featureDeployment.routes';
+import featureDeploymentAdminRoutes from './featureDeployment/routes/featureDeployment.admin.routes';
 
 // Import middleware
 import { errorHandler } from './middleware/errorHandler';
@@ -206,6 +212,11 @@ export function createApp(): Application {
   // AETHER Jobs + Job Fit (spec §49–§70).
   app.use('/api/jobs', apiLimiter, jobsRoutes);
   app.use('/api/group-discussion', apiLimiter, groupDiscussionRoutes);
+  // AETHER System Design Round (candidate + admin). Candidate routes apply
+  // their own assessment-aware rate limiters inside the router so autosave is not
+  // blocked by the general 100-request apiLimiter.
+  app.use('/api/system-design', authenticateToken, requireCandidate, systemDesignRoutes);
+  app.use('/api/admin/system-design', apiLimiter, authenticateToken, requireAdmin, systemDesignAdminRoutes);
   app.use('/api/practice', apiLimiter, authenticateToken, requireCandidate, practiceRoutes);
   app.use('/api/scheduling', apiLimiter, authenticateToken, requireCandidate, schedulingRoutes);
   app.use('/api/health', healthRoutes); // no auth — public health check
@@ -218,6 +229,10 @@ export function createApp(): Application {
   app.use('/api/adaptive-interview', authenticateToken, requireCandidate, assessmentLimiter, adaptiveInterviewRoutes);
 
   // AETHER Coding module (candidate + admin)
+  app.use('/api/debugging', authenticateToken, requireCandidate, debuggingRoutes);
+  app.use('/api/admin/debugging', apiLimiter, authenticateToken, requireAdmin, debuggingAdminRoutes);
+  app.use('/api/feature-deployment', authenticateToken, requireCandidate, featureDeploymentRoutes);
+  app.use('/api/admin/feature-deployment', apiLimiter, authenticateToken, requireAdmin, featureDeploymentAdminRoutes);
   app.use('/api/coding', apiLimiter, authenticateToken, requireCandidate, codingRoutes);
   app.use('/api/admin/coding', apiLimiter, authenticateToken, requireAdmin, codingAdminRoutes);
 

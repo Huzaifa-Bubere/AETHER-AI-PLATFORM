@@ -21,6 +21,9 @@
     "migrate:multi-role": "ts-node src/scripts/migrateMultiRoleGoals.ts",
     "repair:plans": "ts-node src/scripts/repairUserPlans.ts",
     "seed:admin": "ts-node src/scripts/seedAdmin.ts",
+    "seed:system-design": "ts-node src/scripts/seedSystemDesign.ts",
+    "seed:debugging": "ts-node src/scripts/seedDebugging.ts",
+    "seed:feature-deployment": "ts-node src/scripts/seedFeatureDeployment.ts",
     "jobs:smoke": "npm run build && node scripts/jobsProviderSmoke.js"
   },
   "dependencies": {

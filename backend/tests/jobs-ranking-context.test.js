@@ -20,7 +20,7 @@ jest.mock('../dist/career/services/skillEvidence.service', () => ({
   getSkillProfileSnapshot: jest.fn(),
 }));
 jest.mock('../dist/models/ResumeVersion', () => ({
-  ResumeVersion: { findOne: jest.fn() },
+  ResumeVersion: { findOne: jest.fn(), findById: jest.fn() },
 }));
 jest.mock('../dist/career/models/UserCareerGoal', () => ({
   UserCareerGoal: { findAllByUser: jest.fn(), findActiveByUser: jest.fn() },
@@ -81,6 +81,26 @@ test('a single goal object is handled even if the shape is not an array', async 
 
   expect(ctx.targetRoleSlugs).toEqual(['ai/ml engineer']);
   expect(ctx.primaryRoleSlug).toBe('ai/ml engineer');
+});
+
+test('falls back to the most recent resume when none is flagged default', async () => {
+  // Regression: `findOne({isDefault:true}).catch() ?? findOne({userId})` compared
+  // a THENABLE (always truthy), so the fallback never ran and every candidate
+  // whose resume was not flagged isDefault was treated as having NO resume —
+  // the resume component of the ranking was skipped for them.
+  ResumeVersion.findOne
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ _id: '507f1f77bcf86cd799439012' });
+  ResumeVersion.findById.mockReturnValue({
+    select: () => ({ lean: () => Promise.resolve({ data: { summary: 'React and Node.js developer' } }) }),
+  });
+  UserCareerGoal.findAllByUser.mockResolvedValue([]);
+
+  const ctx = await buildRankingContext('507f1f77bcf86cd799439011');
+
+  expect(ResumeVersion.findOne).toHaveBeenCalledTimes(2);
+  expect(ctx.resumeSkillSlugs).not.toBeNull();
+  expect(ctx.resumeSkillSlugs.size).toBeGreaterThan(0);
 });
 
 test('a failing goal lookup degrades to an empty context rather than a 500', async () => {

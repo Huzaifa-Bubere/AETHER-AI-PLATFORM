@@ -74,6 +74,17 @@ const JobFitPage = lazy(() => import('./pages/JobFitPage').then(m => ({ default:
 const GroupDiscussionPage = lazy(() => import('./pages/GroupDiscussionPage'));
 const GroupDiscussionRoomPage = lazy(() => import('./pages/GroupDiscussionRoomPage'));
 const GroupDiscussionReportPage = lazy(() => import('./pages/GroupDiscussionReportPage'));
+// AETHER System Design Round
+const SystemDesignDashboardPage = lazy(() => import('./pages/SystemDesignDashboardPage'));
+const SystemDesignInstructionsPage = lazy(() => import('./pages/SystemDesignInstructionsPage'));
+const SystemDesignWorkspacePage = lazy(() => import('./pages/SystemDesignWorkspacePage'));
+const SystemDesignResultPage = lazy(() => import('./pages/SystemDesignResultPage'));
+const AdminSystemDesignPage = lazy(() => import('./pages/admin/AdminSystemDesignPage'));
+// AETHER Debugging Round
+const DebuggingDashboardPage = lazy(() => import('./features/debugging/pages/DebuggingDashboardPage').then(m => ({ default: m.DebuggingDashboardPage })));
+const DebuggingWorkspacePage = lazy(() => import('./features/debugging/pages/DebuggingWorkspacePage').then(m => ({ default: m.DebuggingWorkspacePage })));
+const DebuggingResultPage = lazy(() => import('./features/debugging/pages/DebuggingResultPage').then(m => ({ default: m.DebuggingResultPage })));
+const AdminDebuggingPage = lazy(() => import('./features/debugging/pages/AdminDebuggingPage').then(m => ({ default: m.AdminDebuggingPage })));
 const AptitudeQuestionManager = lazy(() => import('../pages/admin/aptitude/QuestionManager'));
 const AptitudeTestManager = lazy(() => import('../pages/admin/aptitude/TestManager'));
 const AptitudeStudentManager = lazy(() => import('../pages/admin/aptitude/StudentManager'));
@@ -317,6 +328,14 @@ function AppContent() {
         <Route path="/group-discussion" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><GroupDiscussionPage /></Suspense></ProtectedRoute>} />
         <Route path="/group-discussion/:sessionId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><GroupDiscussionRoomPage /></Suspense></ProtectedRoute>} />
         <Route path="/group-discussion/:sessionId/report" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><GroupDiscussionReportPage /></Suspense></ProtectedRoute>} />
+        <Route path="/system-design" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><SystemDesignDashboardPage /></Suspense></ProtectedRoute>} />
+        <Route path="/system-design/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><SystemDesignWorkspacePage /></Suspense></ProtectedRoute>} />
+        <Route path="/system-design/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><SystemDesignResultPage /></Suspense></ProtectedRoute>} />
+        <Route path="/system-design/:assessmentId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><SystemDesignInstructionsPage /></Suspense></ProtectedRoute>} />
+        {/* AETHER Debugging Round */}
+        <Route path="/debugging" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DebuggingDashboardPage /></Suspense></ProtectedRoute>} />
+        <Route path="/debugging/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DebuggingResultPage /></Suspense></ProtectedRoute>} />
+        <Route path="/debugging/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DebuggingWorkspacePage /></Suspense></ProtectedRoute>} />
         {/* AETHER Coding module */}
         <Route path="/coding" element={
           <ProtectedRoute>
@@ -526,6 +545,20 @@ function AppContent() {
           <AdminRoute>
             <Suspense fallback={<PageLoader />}>
               <BillingAdminPage />
+            </Suspense>
+          </AdminRoute>
+        } />
+        <Route path="/admin/system-design" element={
+          <AdminRoute>
+            <Suspense fallback={<PageLoader />}>
+              <AdminSystemDesignPage />
+            </Suspense>
+          </AdminRoute>
+        } />
+        <Route path="/admin/debugging" element={
+          <AdminRoute>
+            <Suspense fallback={<PageLoader />}>
+              <AdminDebuggingPage />
             </Suspense>
           </AdminRoute>
         } />

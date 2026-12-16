@@ -30,6 +30,17 @@ export const authLimiter = rateLimit({
   skipSuccessfulRequests: true, // Don't count successful requests
 });
 
+// Evaluation, validation and hint calls are more expensive than autosave.
+// Keyed per user so shared IPs are not throttled together.
+export const evaluationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  keyGenerator: req => req.user!.userId,
+  message: { success: false, error: 'Too many evaluation requests. Please retry shortly.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Rate limiter for password reset
 export const passwordResetLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour

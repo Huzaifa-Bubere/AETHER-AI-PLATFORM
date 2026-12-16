@@ -47,6 +47,8 @@ export const candidateNavigation: NavItem[] = [
   { name: 'Technical Assessment', path: '/technical', group: 'ASSESS', description: 'Technical MCQ round' },
   { name: 'Coding Practice', path: '/coding', group: 'ASSESS', description: 'Problems, submissions and complexity analysis' },
   { name: 'Group Discussion', path: '/group-discussion', group: 'ASSESS', description: 'Practice evidence-based group discussions with AI participants' },
+  { name: 'System Design', path: '/system-design', group: 'ASSESS', description: 'Design architectures on a visual canvas and get evaluated' },
+  { name: 'Debugging Round', path: '/debugging', group: 'ASSESS', description: 'Find and fix bugs in real code and pass hidden tests' },
   { name: 'AI Mock Interview', path: '/interview', group: 'ASSESS', description: 'Adaptive role-based mock interviews' },
 
   // CAREER
@@ -73,6 +75,8 @@ export const adminNavigation: NavItem[] = [
   { name: 'Test Management', path: '/admin/aptitude/tests' },
   { name: 'Knowledge Sources', path: '/admin/knowledge' },
   { name: 'Coding Problems', path: '/admin/coding' },
+  { name: 'System Design', path: '/admin/system-design' },
+  { name: 'Debugging', path: '/admin/debugging' },
   { name: 'Career & Market', path: '/admin/careers' },
   { name: 'Learning Content', path: '/admin/learning-content' },
   { name: 'Billing', path: '/admin/billing' },
@@ -127,6 +131,8 @@ export const IMMERSIVE_ROUTE_PATTERNS: RegExp[] = [
   /^\/coding-interview/,
   /^\/interview\/.+/,
   /^\/group-discussion\/.+$/,
+  /^\/system-design\/attempts\//,
+  /^\/debugging\/attempts\//,
   /^\/aptitude\/attempts\//,
 ];
 

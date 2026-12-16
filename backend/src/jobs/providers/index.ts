@@ -318,6 +318,17 @@ export function htmlToText(html: string): string {
 // ── RemoteOK adapter ─────────────────────────────────────────────────────────
 
 /**
+ * Words that describe seniority or the profession itself rather than a field.
+ * They are ignored when a keyword search is matched against titles, otherwise a
+ * search for "Android Developer" would match every "… Developer" posting.
+ */
+const GENERIC_ROLE_TERMS = new Set([
+  'developer', 'engineer', 'engineering', 'senior', 'junior', 'lead',
+  'staff', 'principal', 'entry', 'intern', 'internship', 'trainee',
+  'the', 'and', 'for', 'with', 'role', 'job',
+]);
+
+/**
  * RemoteOK's public JSON API. No key required; terms require a User-Agent and
  * attribution, which the adapter supplies.
  */
@@ -352,13 +363,24 @@ class RemoteOkAdapter implements JobProviderAdapter {
 
     const needle = (query.query ?? '').toLowerCase().trim();
     const locationNeedle = (query.location ?? '').toLowerCase().trim();
+    // "Android Developer" must reach an "Android Engineer" posting: the board has
+    // no search API (the whole feed is fetched and filtered here), so an exact
+    // phrase test would silently drop every same-role posting whose title uses a
+    // different generic word. Match the specific terms on title/company/tags and
+    // ignore generic role words so "Developer" alone cannot match every listing.
+    const terms = needle
+      .split(/\s+/)
+      .filter(t => t.length >= 3 && !GENERIC_ROLE_TERMS.has(t));
 
     return listings
       .filter((job: any) => {
         if (query.remoteOnly && !job.location?.toLowerCase?.().includes('remote')) return false;
         if (needle) {
           const haystack = `${job.position ?? ''} ${job.company ?? ''} ${job.description ?? ''}`.toLowerCase();
-          if (!haystack.includes(needle)) return false;
+          const headline = `${job.position ?? ''} ${job.company ?? ''} ${(job.tags ?? []).join(' ')}`.toLowerCase();
+          const phraseHit = haystack.includes(needle);
+          const termHit = terms.some(term => headline.includes(term));
+          if (!phraseHit && !termHit) return false;
         }
         if (locationNeedle && !String(job.location ?? '').toLowerCase().includes(locationNeedle)) return false;
         return true;

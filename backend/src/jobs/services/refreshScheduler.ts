@@ -1,6 +1,10 @@
 import { runIngestion, sweepExpiredPostings, getFreshness, takeNewlyCreatedPostings } from './ingestion.service';
 import { generateAlertsForPostings } from './jobAlert.service';
-import { configuredProviders } from '../providers';
+import { configuredProviders, type FetchJobsQuery } from '../providers';
+import { UserCareerGoal } from '../../career/models/UserCareerGoal';
+import { CareerRole } from '../../career/models/CareerRole';
+import { JobSearchPreference } from '../models/JobSearchPreference';
+import { INDIA_COUNTRY_CODE } from './jobRegion.service';
 import logger from '../../utils/logger';
 
 /**
@@ -23,21 +27,119 @@ let timer: NodeJS.Timeout | null = null;
 let lastRunAt: Date | null = null;
 let running = false;
 
+/** Maximum distinct provider searches per refresh cycle. */
+export const MAX_REFRESH_QUERIES = 5;
+
+export interface RefreshQuery {
+  /** Provider search term. Empty means "no keyword filter". */
+  query: string;
+  /** Where the term came from — shown in the admin refresh report. */
+  source: 'role' | 'keyword' | 'default';
+  /** How many candidates target/asked for it. */
+  candidates: number;
+}
+
+/**
+ * Derive the searches a refresh should run from REAL candidate data rather than
+ * pulling one generic feed.
+ *
+ * AETHER's postings exist to serve candidates, so the fetch terms come from what
+ * candidates are actually working towards:
+ *
+ *   1. every ACTIVE target role (most-targeted first) — the candidate's career
+ *      direction, which is derived from their profile/resume,
+ *   2. the keywords candidates explicitly saved on a job search,
+ *   3. ALWAYS a baseline unfiltered pull, first in the list.
+ *
+ * The baseline is what keeps coverage from collapsing: a role-specific search
+ * only returns postings a provider can match, so a quiet week for one role must
+ * not stop every other posting from being refreshed.
+ *
+ * Fetching is the only thing this affects: per-candidate ranking (which includes
+ * resume skills and target roles) still decides what each individual sees. A
+ * candidate's own search terms never leak into another candidate's results.
+ *
+ * Bounded to MAX_REFRESH_QUERIES so a scheduled cycle cannot fan out into an
+ * unbounded number of external requests.
+ */
+export async function buildRefreshQueries(maxQueries = MAX_REFRESH_QUERIES): Promise<RefreshQuery[]> {
+  const limit = Math.max(1, maxQueries);
+
+  const [goals, keywordRows] = await Promise.all([
+    UserCareerGoal.aggregate([
+      { $match: { status: { $ne: 'ARCHIVED' } } },
+      { $group: { _id: '$roleSlug', users: { $addToSet: '$userId' } } },
+      { $project: { candidates: { $size: '$users' } } },
+      { $sort: { candidates: -1, _id: 1 } },
+      { $limit: limit },
+    ]).catch(() => [] as Array<{ _id: string; candidates: number }>),
+    JobSearchPreference.aggregate([
+      { $unwind: '$keywords' },
+      { $match: { keywords: { $ne: '' } } },
+      { $group: { _id: '$keywords', users: { $addToSet: '$userId' } } },
+      { $project: { candidates: { $size: '$users' } } },
+      { $sort: { candidates: -1, _id: 1 } },
+      { $limit: limit },
+    ]).catch(() => [] as Array<{ _id: string; candidates: number }>),
+  ]);
+
+  const slugs = (goals as Array<{ _id: string }>).map(g => String(g._id).toLowerCase()).filter(Boolean);
+  const roleDocs = slugs.length
+    ? await CareerRole.find({ slug: { $in: slugs } }).select('slug name').lean().catch(() => [])
+    : [];
+  const nameBySlug = new Map((roleDocs as Array<{ slug: string; name: string }>).map(r => [r.slug, r.name]));
+
+  const queries: RefreshQuery[] = [];
+  const seen = new Set<string>();
+  // One slot is reserved for the baseline pull.
+  const targetedLimit = Math.max(0, limit - 1);
+  const add = (query: string, source: RefreshQuery['source'], candidates: number) => {
+    const trimmed = String(query ?? '').trim();
+    const key = trimmed.toLowerCase();
+    if (!trimmed || seen.has(key) || queries.length >= targetedLimit) return;
+    seen.add(key);
+    queries.push({ query: trimmed, source, candidates });
+  };
+
+  for (const goal of goals as Array<{ _id: string; candidates: number }>) {
+    const slug = String(goal._id).toLowerCase();
+    // A role slug is a readable fallback; the display name is the better search term.
+    add(nameBySlug.get(slug) ?? slug.replace(/-/g, ' '), 'role', goal.candidates ?? 0);
+  }
+  for (const row of keywordRows as Array<{ _id: string; candidates: number }>) {
+    add(row._id, 'keyword', row.candidates ?? 0);
+  }
+
+  return [{ query: '', source: 'default', candidates: 0 }, ...queries];
+}
+
 /** One refresh cycle: fetch from every configured provider, then age out stale postings. */
 export async function refreshJobsOnce(): Promise<{
   ranAt: string;
   reports: unknown[];
+  queries: RefreshQuery[];
   deactivated: number;
   alerts: { created: number; skipped: number; threshold: number } | null;
 }> {
   if (running) {
     // Guard against overlapping cycles when ingestion is slower than the interval.
     logger.info('[jobs] refresh already running, skipping this tick');
-    return { ranAt: new Date().toISOString(), reports: [], deactivated: 0, alerts: null };
+    return { ranAt: new Date().toISOString(), reports: [], queries: [], deactivated: 0, alerts: null };
   }
   running = true;
   try {
-    const reports = await runIngestion({ limit: 50 });
+    // Searches derived from candidates' target roles and saved keywords, so the
+    // store fills with postings someone is actually looking for.
+    const queries = await buildRefreshQueries();
+    const reports: unknown[] = [];
+    for (const q of queries) {
+      const fetchQuery: FetchJobsQuery = { limit: 50, country: INDIA_COUNTRY_CODE };
+      if (q.query) fetchQuery.query = q.query;
+      const runReports = await runIngestion(fetchQuery);
+      // Each report carries the search that produced it, for the admin view.
+      reports.push(...runReports.map(report => ({ ...report, query: q.query || null, querySource: q.source })));
+    }
+    logger.info(`[jobs] refresh fetched for ${queries.length} search(es): ${queries.map(q => q.query || '(all)').join(', ')}`);
     const deactivated = await sweepExpiredPostings(30);
 
     // Alerts are raised ONLY for postings this run actually created, so an
@@ -55,7 +157,7 @@ export async function refreshJobsOnce(): Promise<{
     }
 
     lastRunAt = new Date();
-    return { ranAt: lastRunAt.toISOString(), reports, deactivated, alerts };
+    return { ranAt: lastRunAt.toISOString(), reports, queries, deactivated, alerts };
   } finally {
     running = false;
   }

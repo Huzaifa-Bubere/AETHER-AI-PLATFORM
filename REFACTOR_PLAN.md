@@ -9,12 +9,12 @@ Preserve the initial working tree and credentials. Implement a coherent stage, r
 | Stage | Scope | Verification | State |
 |---|---|---|---|
 | 1 | Trace source, map features, record existing changes and baseline | Backend/frontend builds and existing tests | Architecture map recorded; baseline builds and 57 tests passed; remaining source audit continues by stage |
-| 2 | Correct role vs plan, enforce candidate/admin boundaries | Auth matrix and existing HTTP/integration tests | Implemented; 68 tests passed at this stage; live MongoDB verification blocked |
+| 2 | Correct role vs plan, enforce candidate/admin boundaries | Auth matrix and existing HTTP/integration tests | Implemented; role matrix plus live signup/login/admin/refresh/logout and candidate/admin HTTP boundaries passed on 2026-09-16 |
 | 3 | ATHER branding, shared light layout/navigation/error boundary | Type check/build, browser desktop/mobile review | Shared shell/branding implemented and build passed; full page consistency and visual verification remain open (browser unavailable) |
 | 4 | Fingerprints, recent-history exclusion, exact difficulty and MCQ quality | Dedup, quota, shortage, snapshot and validation tests | Implemented text identity/cooldown/evidence rules; 77 tests passed; image OCR and broader semantic dedup remain open |
-| 5 | Genuine RAG source/chunk/embedding/retrieval/generation pipeline and admin operations | Retrieval, ingestion security, provenance, grounded generation, unavailable behavior | Implemented source/admin/template/candidate flow; both builds pass, RAG unit checks pass, live embedding verified; MongoDB/provider end-to-end remains open |
-| 6 | Shared Gemini transport, validated interview strategies and resume context | Behavioral/technical/system-design/coding routing and provider failures | Pending |
-| 7 | Resume storage/parser/status, Python gateway, audio/video availability | Upload/parse/resume interview, capability/contract tests, Python startup | Pending |
+| 5 | Genuine RAG source/chunk/embedding/retrieval/generation pipeline and admin operations | Retrieval, ingestion security, provenance, grounded generation, unavailable behavior | Live exact-vector RAG source-to-result flow passed on 2026-09-16, including three difficulties, provenance, no-repeat and source invalidation; Atlas and browser checks remain open |
+| 6 | Shared Gemini transport, validated interview strategies and resume context | Behavioral/technical/system-design/coding routing and provider failures | Initial interview generation uses shared transport, validates mode/coding schema and rejects provider failure; legacy analysis/adaptive fallbacks remain open |
+| 7 | Resume storage/parser/status, Python gateway, audio/video availability | Upload/parse/resume interview, capability/contract tests, Python startup | Real Node-to-Python DOCX parse and dependency isolation passed; parser boundaries/year and resume UI availability fixed; complete media contracts remain open |
 | 8 | Secure coding execution and stored public/hidden test grading | Five languages, compiler/runtime/time limit/wrong answer/service unavailable | Pending |
 | 9 | Actual analytics, consistent history, administration, payment/scheduling repairs | Aggregation, authorization, idempotency and failure tests | Pending |
 | 10 | Proven-dead cleanup, dependencies, configuration and documentation | Reference search, installs/build/lint/tests, Docker validation | Pending |
@@ -30,7 +30,7 @@ Preserve the initial working tree and credentials. Implement a coherent stage, r
 6. Candidate exhaustion must be explicit. Preserve requested difficulty and never recycle recent questions silently.
 7. No fabricated production scores. Optional analysis can be unavailable while the core interview remains usable.
 
-## Final acceptance (all open until verified)
+## Final acceptance (individual verification in CONTINUATION_VERIFICATION.md)
 
 - Frontend, Node, Python startup and MongoDB connectivity.
 - Signup/login/admin login, refresh, logout, expiry, HTTP and browser role boundaries.

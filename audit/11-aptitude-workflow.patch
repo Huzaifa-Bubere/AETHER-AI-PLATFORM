@@ -1,0 +1,1209 @@
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -10,7 +10,9 @@
+     "test": "jest",
+     "lint": "eslint src/**/*.ts",
+     "format": "prettier --write src/**/*.ts",
+-    "dev:debug": "nodemon --exec ts-node --inspect src/server.ts"
++    "dev:debug": "nodemon --exec ts-node --inspect src/server.ts",
++    "test:aptitude": "npm run build && jest --runInBand aptitude",
++    "test:aptitude:integration": "npm run build && node scripts/run-aptitude-integration.cjs"
+   },
+   "dependencies": {
+     "@google/generative-ai": "^0.21.0",
+--- a/backend/scripts/run-aptitude-integration.cjs
++++ b/backend/scripts/run-aptitude-integration.cjs
+@@ -0,0 +1,6 @@
++const { spawnSync } = require('child_process');
++const path = require('path');
++const result = spawnSync(process.execPath, [require.resolve('jest/bin/jest'), '--runInBand', 'aptitude-integration'], {
++  cwd: path.resolve(__dirname, '..'), stdio: 'inherit', env: { ...process.env, APTITUDE_INTEGRATION: '1' }
++});
++process.exit(result.status ?? 1);
+--- a/backend/src/controllers/studentAptitude.controller.ts
++++ b/backend/src/controllers/studentAptitude.controller.ts
+@@ -3,26 +3,27 @@
+ import AptitudeTest from '../models/AptitudeTest';
+ import AptitudeQuestion from '../models/AptitudeQuestion';
+ import AptitudeAttempt, { ResponseStatus } from '../models/AptitudeAttempt';
++import { testAvailability } from '../services/aptitudeAvailability.service';
+ import { buildQuestionSet } from '../services/questionSelector.service';
+-import { generateAIAnalysis } from '../services/aptitudeAI.service';
++import { generateAIAnalysis, performanceAnalysis } from '../services/aptitudeAI.service';
+ 
+ type Attempt = InstanceType<typeof AptitudeAttempt>;
+ 
+ export async function listPublishedTests(_req: Request, res: Response): Promise<void> {
+   const tests = await AptitudeTest.find({ isPublished: true }).select('title roundType categories durationMinutes totalMarks difficultyPlan');
+-  res.json({ tests });
++  res.json({ tests: await Promise.all(tests.map(async test => ({ ...test.toObject(), availability: await testAvailability(test) }))) });
+ }
+ 
+ export async function startAttempt(req: Request, res: Response): Promise<void> {
+   const userId = req.user!.userId;
+-  const test = await AptitudeTest.findOne({ _id: req.params.testId, isPublished: true });
+-  if (!test) { res.status(404).json({ message: 'Test not found or not published.' }); return; }
+-  const existing = await AptitudeAttempt.findOne({ user: userId, test: test._id, status: 'in-progress' });
++  const existing = await AptitudeAttempt.findOne({ user: userId, test: req.params.testId, status: 'in-progress' });
+   if (existing) {
+     if (isExpired(existing)) await finalizeSubmission(existing, true);
+     res.json({ attemptId: existing._id, resumed: true });
+     return;
+   }
++  const test = await AptitudeTest.findOne({ _id: req.params.testId, isPublished: true });
++  if (!test) { res.status(404).json({ message: 'Test not found or not published.' }); return; }
+   let ids;
+   try { ids = await buildQuestionSet(test, new Types.ObjectId(userId)); }
+   catch (error: any) { res.status(422).json({ message: error.message }); return; }
+@@ -37,13 +38,36 @@
+       explanation: q.explanation, marks: test.difficultyPlan[q.difficulty].marksPerQuestion,
+     };
+   });
+-  const attempt = await AptitudeAttempt.create({
++  // Await index readiness so even two first requests cannot create parallel attempts.
++  await AptitudeAttempt.init();
++  let attempt;
++  try { attempt = await AptitudeAttempt.create({
++    activeKey: `${userId}:${test._id}`, testTitle: test.title,
+     user: userId, test: test._id, roundType: test.roundType, questions: ids,
+     questionSnapshots: snapshots,
+     responses: ids.map(question => ({ question, selectedOption: null, status: 'not-visited', timeSpentSeconds: 0 })),
+     durationMinutes: test.durationMinutes, totalMarks: snapshots.reduce((total, q) => total + q.marks, 0),
+-  });
++  }); } catch (error: any) {
++    if (error.code !== 11000) throw error;
++    const winner = await AptitudeAttempt.findOne({ activeKey: `${userId}:${test._id}` });
++    if (!winner) throw error;
++    res.json({ attemptId: winner._id, resumed: true }); return;
++  }
++  await AptitudeQuestion.updateMany({ _id: { $in: ids } }, { $inc: { timesUsed: 1 } });
+   res.status(201).json({ attemptId: attempt._id, resumed: false });
++}
++
++export async function listAttempts(req: Request, res: Response): Promise<void> {
++  const page = Math.max(1, parseInt(String(req.query.page)) || 1);
++  const filter = { user: req.user!.userId };
++  const [attempts, total] = await Promise.all([
++    AptitudeAttempt.find(filter).sort({ startedAt: -1, _id: -1 }).skip((page - 1) * 20).limit(20),
++    AptitudeAttempt.countDocuments(filter),
++  ]);
++  for (const attempt of attempts) if (attempt.status === 'in-progress' && isExpired(attempt)) await finalizeSubmission(attempt, true);
++  res.json({ attempts: attempts.map(a => ({ attemptId: a._id, testId: a.test, title: a.testTitle || 'Aptitude test',
++    status: a.status, startedAt: a.startedAt, score: a.score, totalMarks: a.totalMarks, scorePercent: a.scorePercent })),
++    page, pages: Math.max(1, Math.ceil(total / 20)) });
+ }
+ 
+ async function attemptQuestions(attempt: Attempt): Promise<any[]> {
+@@ -66,7 +90,7 @@
+   if (attempt.status === 'in-progress' && isExpired(attempt)) await finalizeSubmission(attempt, true);
+   const questions = await attemptQuestions(attempt);
+   res.json({
+-    attemptId: attempt._id, status: attempt.status,
++    attemptId: attempt._id, status: attempt.status, serverTime: new Date(),
+     deadline: new Date(attempt.startedAt.getTime() + attempt.durationMinutes * 60000),
+     // Explicit allow-list: correct answers and explanations never reach an active exam.
+     questions: questions.map(q => ({ _id: q._id, questionText: q.questionText, imageUrl: q.imageUrl,
+@@ -78,7 +102,7 @@
+ function validResponse(data: any): boolean {
+   return data && typeof data.questionId === 'string' &&
+     [null, 'A', 'B', 'C', 'D'].includes(data.selectedOption) &&
+-    typeof data.markedForReview === 'boolean' && Number.isFinite(data.timeSpentSeconds) &&
++    typeof data.markedForReview === 'boolean' && (data.visited === undefined || typeof data.visited === 'boolean') && Number.isFinite(data.timeSpentSeconds) &&
+     data.timeSpentSeconds >= 0 && data.timeSpentSeconds <= 86400;
+ }
+ function responseStatus(selectedOption: string | null, marked: boolean): ResponseStatus {
+@@ -111,6 +135,9 @@
+     const pending = req.body?.responses;
+     if (pending !== undefined && (!Array.isArray(pending) || pending.length > attempt.responses.length || pending.some(r => !validResponse(r)))) {
+       res.status(400).json({ message: 'Invalid answers.' }); return;
++    }
++    if (pending && new Set(pending.map(r => r.questionId)).size !== pending.length) {
++      res.status(400).json({ message: 'Duplicate question responses are not allowed.' }); return;
+     }
+     if (pending?.some(r => !attempt.responses.some(existing => existing.question.toString() === r.questionId))) {
+       res.status(400).json({ message: 'Question not part of this attempt.' }); return;
+@@ -137,7 +164,7 @@
+   res.json({ attemptId: attempt._id, score: attempt.score, totalMarks: attempt.totalMarks,
+     correctCount: attempt.correctCount, incorrectCount: attempt.incorrectCount, unansweredCount: attempt.unansweredCount,
+     accuracyPercent: attempt.accuracyPercent, scorePercent: attempt.scorePercent, passStatus: attempt.passStatus,
+-    autoSubmitted: attempt.autoSubmitted, aiAnalysis: attempt.aiAnalysis, review,
++    autoSubmitted: attempt.autoSubmitted, aiAnalysis: attempt.aiAnalysis || performanceAnalysis(attempt, questions), review,
+     timeTakenSeconds: attempt.submittedAt ? Math.min(attempt.durationMinutes * 60, Math.round((attempt.submittedAt.getTime() - attempt.startedAt.getTime()) / 1000)) : null });
+ }
+ 
+@@ -156,10 +183,10 @@
+   }
+   const totalMarks = questions.reduce((total, q) => total + q.marks, 0);
+   const attempted = correctCount + incorrectCount;
+-  const scorePercent = totalMarks ? Math.round(score / totalMarks * 100) : 0;
++  const scorePercent = totalMarks ? Math.round(score / totalMarks * 10000) / 100 : 0;
+   return { score, totalMarks, correctCount, incorrectCount, unansweredCount, scorePercent,
+     accuracyPercent: attempted ? Math.round(correctCount / attempted * 100) : 0,
+-    passStatus: scorePercent >= 40 ? 'pass' : 'fail' };
++    passStatus: totalMarks > 0 && score / totalMarks >= 0.4 ? 'pass' : 'fail' };
+ }
+ 
+ async function finalizeSubmission(original: Attempt, auto: boolean, pending?: any[]) {
+@@ -171,7 +198,7 @@
+       for (const data of pending) {
+         const r = attempt.responses.find(existing => existing.question.toString() === data.questionId)!;
+         r.selectedOption = data.selectedOption;
+-        r.status = responseStatus(data.selectedOption, data.markedForReview);
++        r.status = data.visited === false && !data.selectedOption && !data.markedForReview ? 'not-visited' : responseStatus(data.selectedOption, data.markedForReview);
+         r.timeSpentSeconds = Math.min(attempt.durationMinutes * 60, Math.max(r.timeSpentSeconds, data.timeSpentSeconds));
+       }
+     }
+@@ -179,7 +206,7 @@
+     const updated = await AptitudeAttempt.findOneAndUpdate({ _id: attempt._id, status: 'in-progress', __v: attempt.__v ?? 0 }, {
+       $set: { ...gradeResponses(attempt.responses, questions), responses: attempt.responses, status: 'completed', autoSubmitted: auto || expired,
+         submittedAt: new Date(Math.min(Date.now(), attempt.startedAt.getTime() + attempt.durationMinutes * 60000)) },
+-      $inc: { __v: 1 },
++      $inc: { __v: 1 }, $unset: { activeKey: 1 },
+     }, { new: true });
+     if (updated) {
+       Object.assign(original, updated.toObject());
+--- a/backend/src/models/AptitudeAttempt.ts
++++ b/backend/src/models/AptitudeAttempt.ts
+@@ -16,6 +16,7 @@
+ }
+ 
+ export interface IAIAnalysis {
++  source?: 'computed' | 'ai';
+   strongTopics: string[];
+   weakTopics: string[];
+   categoryPerformance: { category: string; accuracy: number }[];
+@@ -33,6 +34,8 @@
+ export interface IAptitudeAttempt extends Document {
+   user: Types.ObjectId;
+   test: Types.ObjectId;
++  testTitle: string;
++  activeKey?: string;
+   roundType: string;
+   questions: Types.ObjectId[]; // fixed order, generated once at start
+   questionSnapshots: {
+@@ -82,6 +85,7 @@
+ 
+ const AIAnalysisSchema = new Schema<IAIAnalysis>(
+   {
++    source: { type: String, enum: ['computed', 'ai'], default: 'computed' },
+     strongTopics: [String],
+     weakTopics: [String],
+     categoryPerformance: [{ category: String, accuracy: Number }],
+@@ -102,6 +106,8 @@
+   {
+     user: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+     test: { type: Schema.Types.ObjectId, ref: 'AptitudeTest', required: true },
++    testTitle: { type: String, default: '' },
++    activeKey: { type: String },
+     roundType: { type: String, required: true },
+     questions: [{ type: Schema.Types.ObjectId, ref: 'AptitudeQuestion' }],
+     questionSnapshots: [new Schema({
+@@ -137,5 +143,6 @@
+ );
+ 
+ AptitudeAttemptSchema.index({ user: 1, test: 1, status: 1 });
++AptitudeAttemptSchema.index({ activeKey: 1 }, { unique: true, sparse: true });
+ 
+ export default model<IAptitudeAttempt>('AptitudeAttempt', AptitudeAttemptSchema);
+--- a/backend/src/routes/aptitudeStudent.routes.ts
++++ b/backend/src/routes/aptitudeStudent.routes.ts
+@@ -15,6 +15,7 @@
+ router.use(assessmentLimiter);
+ 
+ router.get('/tests', ctrl.listPublishedTests);
++router.get('/attempts', ctrl.listAttempts);
+ router.post('/tests/:testId/start', ctrl.startAttempt);
+ router.get('/attempts/:attemptId', ctrl.getAttempt);
+ router.post('/attempts/:attemptId/response', ctrl.saveResponse);
+--- a/backend/src/services/aptitudeAI.service.ts
++++ b/backend/src/services/aptitudeAI.service.ts
+@@ -6,9 +6,6 @@
+ import { GoogleGenerativeAI } from '@google/generative-ai';
+ import { IAptitudeAttempt, IResponse } from '../models/AptitudeAttempt';
+ import { IAptitudeQuestion } from '../models/AptitudeQuestion';
+-
+-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
+-const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.5-flash' });
+ 
+ interface PerCategoryStat {
+   category: string;
+@@ -102,20 +99,27 @@
+ - Be specific to the categories/difficulties actually present in the data — do not invent topics not listed.
+ `.trim();
+ 
+-  const result = await model.generateContent(prompt, { timeout: 10000 });
+-  const text = result.response.text().trim();
+-  const jsonText = text.replace(/^```json\s*|```\s*$/g, '').trim();
++  const fallback = performanceAnalysis(attempt, questions);
++  if (!process.env.GEMINI_API_KEY) return fallback;
++  try {
++    const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.5-flash' });
++    const result = await model.generateContent(prompt, { timeout: 10000 });
++    const parsed = JSON.parse(result.response.text().trim().replace(/^```(?:json)?\s*|```\s*$/g, '').trim());
++    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
++    // Performance percentages and topic classifications always come from actual responses.
++    const commentary: Record<string, any> = {};
++    for (const key of ['speedAnalysis', 'timeManagement', 'guessingBehaviorNote', 'motivationalFeedback']) {
++      if (typeof parsed[key] === 'string' && parsed[key].trim()) commentary[key] = parsed[key].slice(0, 2000);
++    }
++    for (const key of ['recommendedPracticeAreas', 'studyPlan']) {
++      if (Array.isArray(parsed[key]) && parsed[key].every((item: unknown) => typeof item === 'string')) commentary[key] = parsed[key].slice(0, 8);
++    }
++    return { ...fallback, ...commentary, source: 'ai' as const };
++  } catch { return fallback; }
++}
+ 
+-  let parsed;
+-  try {
+-    parsed = JSON.parse(jsonText);
+-  } catch {
+-    // Fallback: deterministic analysis if Gemini returns malformed JSON,
+-    // so results are never blocked on the AI call.
+-    parsed = buildFallbackAnalysis(attempt, stats);
+-  }
+-
+-  return { ...parsed, generatedAt: new Date() };
++export function performanceAnalysis(attempt: IAptitudeAttempt, questions: IAptitudeQuestion[]) {
++  return { ...buildFallbackAnalysis(attempt, summarize(attempt.responses, questions)), source: 'computed' as const, generatedAt: new Date() };
+ }
+ 
+ function buildFallbackAnalysis(attempt: IAptitudeAttempt, stats: ReturnType<typeof summarize>) {
+@@ -130,14 +134,14 @@
+   const sorted = [...categoryPerformance].sort((a, b) => b.accuracy - a.accuracy);
+ 
+   return {
+-    strongTopics: sorted.slice(0, 2).map((c) => c.category),
+-    weakTopics: sorted.slice(-2).map((c) => c.category),
++    strongTopics: sorted.filter(c => c.accuracy >= 70).map(c => c.category),
++    weakTopics: sorted.filter(c => c.accuracy < 40).map(c => c.category),
+     categoryPerformance,
+     difficultyPerformance,
+     speedAnalysis: 'Speed analysis unavailable — AI service did not return a valid response.',
+     timeManagement: `Used ${attempt.submittedAt ? Math.round((attempt.submittedAt.getTime() - attempt.startedAt.getTime()) / 60000) : 0} of ${attempt.durationMinutes} minutes.`,
+-    guessingBehaviorNote: stats.guessedFast > 0 ? `${stats.guessedFast} answers given in under 5 seconds.` : 'No fast-guessing pattern detected.',
+-    recommendedPracticeAreas: sorted.slice(-2).map((c) => c.category),
++    guessingBehaviorNote: stats.guessedFast > 0 ? `${stats.guessedFast} answers given in under 5 seconds.` : 'No answers were recorded in under five seconds. Timing alone does not establish guessing.',
++    recommendedPracticeAreas: sorted.filter(c => c.accuracy < 70).map(c => c.category),
+     studyPlan: ['Review incorrect questions in the weakest category.', 'Retake a timed test focused on that category.'],
+     placementReadinessScore: attempt.scorePercent,
+     motivationalFeedback: 'Keep practicing consistently — steady improvement beats cramming.',
+--- a/backend/src/services/questionSelector.service.ts
++++ b/backend/src/services/questionSelector.service.ts
+@@ -13,11 +13,11 @@
+  *  2. Prefer unseen questions first, in random order.
+  *  3. Only fall back to previously-seen questions if the unseen pool is smaller
+  *     than what the test requires (keeps tests runnable even with a small bank).
+- *  4. `timesUsed` is incremented on selection so the admin dashboard can show
++ *  4. `timesUsed` is incremented after the attempt is created so the admin dashboard can show
+  *     which questions are overused and need more bank depth.
+  */
+ export async function buildQuestionSet(test: IAptitudeTest, userId: Types.ObjectId) {
+-  const pastAttempts = await AptitudeAttempt.find({ user: userId, test: test._id }).select('questions').lean();
++  const pastAttempts = await AptitudeAttempt.find({ user: userId, roundType: test.roundType }).select('questions').lean();
+   const seenIds = new Set(pastAttempts.flatMap((a) => a.questions.map((q) => q.toString())));
+ 
+   const selectedIds = new Set<string>();
+@@ -53,8 +53,6 @@
+ 
+   const selectedObjectIds = Array.from(selectedIds).map((id) => new Types.ObjectId(id));
+ 
+-  await AptitudeQuestion.updateMany({ _id: { $in: selectedObjectIds } }, { $inc: { timesUsed: 1 } });
+-
+   return shuffle(selectedObjectIds);
+ }
+ 
+--- a/backend/tests/aptitude-attempt.test.js
++++ b/backend/tests/aptitude-attempt.test.js
+@@ -64,3 +64,34 @@
+   expect(update).toHaveBeenCalledTimes(2);
+   expect(attempt.score).toBe(4);
+ });
++
++
++test('duplicate responses are rejected instead of graded using the last duplicate', async () => {
++  const attempt = makeAttempt();
++  jest.spyOn(Attempt, 'findOne').mockResolvedValue(attempt);
++  const req = request(attempt), res = response();
++  const answer = { questionId: String(q1), selectedOption: 'A', markedForReview: false, timeSpentSeconds: 2 };
++  req.body.responses = [answer, answer];
++  await controller.submitAttempt(req, res);
++  expect(res.status).toHaveBeenCalledWith(400);
++});
++
++test('results always contain measured category feedback even when AI is disabled', async () => {
++  const attempt = makeAttempt(); attempt.status = 'completed';
++  jest.spyOn(Attempt, 'findOne').mockResolvedValue(attempt);
++  const res = response();
++  await controller.getResult(request(attempt), res);
++  const analysis = res.json.mock.calls[0][0].aiAnalysis;
++  expect(analysis.source).toBe('computed');
++  expect(analysis.categoryPerformance[0].accuracy).toBe(50);
++  expect(analysis.strongTopics).toEqual([]);
++  expect(analysis.weakTopics).toEqual([]);
++});
++
++test('rounding the displayed percentage does not turn a sub-40-percent score into a pass', () => {
++  const result = controller.gradeResponses([{ question: q1, selectedOption: 'A' }], [
++    { _id: q1, correctOption: 'A', marks: 39.6 }, { _id: q2, correctOption: 'A', marks: 60.4 }
++  ]);
++  expect(result.scorePercent).toBe(39.6);
++  expect(result.passStatus).toBe('fail');
++});
+--- a/backend/tests/aptitude-browser.test.js
++++ b/backend/tests/aptitude-browser.test.js
+@@ -41,3 +41,37 @@
+   expect(store.getState().submitted).toBe(false);
+   expect(store.getState().attemptId).toBe('attempt2');
+ });
++
++
++test('an old palette save cannot navigate a newly loaded attempt', async () => {
++  const { store, api } = loadStore();
++  await store.getState().loadAttempt('old');
++  let release;
++  api.post.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
++  const navigation = store.getState().goTo(1);
++  await Promise.resolve();
++  await store.getState().loadAttempt('new');
++  release({ data: { saved: true } });
++  await navigation;
++  expect(store.getState().attemptId).toBe('new');
++  expect(store.getState().currentIndex).toBe(0);
++  expect(store.getState().saving).toBe(false);
++});
++
++test('first question is visited and simultaneous palette clicks cannot skip questions', async () => {
++  const { store } = loadStore();
++  await store.getState().loadAttempt('attempt');
++  expect(store.getState().responses.q1.status).toBe('not-answered');
++  await Promise.all([store.getState().goTo(1), store.getState().goTo(0)]);
++  expect(store.getState().currentIndex).toBe(1);
++});
++
++test('submission does not overwrite other questions with stale local answers', async () => {
++  const { store, api } = loadStore();
++  await store.getState().loadAttempt('attempt');
++  store.getState().selectOption('B');
++  await store.getState().goTo(1);
++  await store.getState().submit();
++  const [, submitted] = api.post.mock.calls.find(([url]) => url.endsWith('/submit'));
++  expect(submitted.responses.map(r => r.questionId)).toEqual(['q2']);
++});
+--- a/backend/tests/aptitude-integration.test.js
++++ b/backend/tests/aptitude-integration.test.js
+@@ -0,0 +1,164 @@
++// Explicit opt-in: uses a unique temporary database, never the application's database.
++const mongoose = require('mongoose');
++const crypto = require('crypto');
++const request = require('supertest');
++const express = require('express');
++const sharp = require('sharp');
++const describeIntegration = process.env.APTITUDE_INTEGRATION === '1' ? describe : describe.skip;
++
++describeIntegration('aptitude HTTP and MongoDB workflow', () => {
++  const databaseName = `aptitude_verify_${crypto.randomBytes(10).toString('hex')}`;
++  let app, admin, student, other, adminToken, studentToken, otherToken, User, Question, Test, Attempt, tokens;
++  let testId, attemptId, imagePublicId, imageUrl;
++  const images = require('../dist/utils/aptitudeImageUpload');
++  const question = { roundType: 'aptitude', category: 'logical-reasoning', difficulty: 'easy', questionText: '2 + 2?',
++    options: { A: '3', B: '4', C: '5', D: '6' }, correctOption: 'B', explanation: 'Two pairs total four.', marks: 1 };
++  const testData = { title: 'Integration aptitude', roundType: 'aptitude', categories: ['logical-reasoning'], durationMinutes: 5,
++    difficultyPlan: { easy: { count: 2, marksPerQuestion: 2 }, medium: { count: 0, marksPerQuestion: 3 }, hard: { count: 0, marksPerQuestion: 4 } } };
++  const as = (method, url, token = adminToken) => request(app)[method](url).set('Authorization', `Bearer ${token}`);
++  const adminBase = '/api/admin/aptitude', studentBase = '/api/aptitude';
++
++  beforeAll(async () => {
++    require('../dist/config/environment').loadEnvironment();
++    delete process.env.GEMINI_API_KEY;
++    delete process.env.CLOUDINARY_CLOUD_NAME;
++    process.env.JWT_ACCESS_SECRET = crypto.randomBytes(32).toString('hex');
++    process.env.JWT_REFRESH_SECRET = crypto.randomBytes(32).toString('hex');
++    const uri = process.env.APTITUDE_TEST_MONGODB_URI || process.env.MONGODB_URI;
++    try { await mongoose.connect(uri, { dbName: databaseName, serverSelectionTimeoutMS: 10000, connectTimeoutMS: 10000 }); }
++    catch (error) { throw new Error(`Test database connection failed (${error.name}); credentials are omitted.`); }
++    if (mongoose.connection.name !== databaseName) throw new Error('Refusing to test against a non-test database.');
++    User = require('../dist/models/User').default;
++    Question = require('../dist/models/AptitudeQuestion').default;
++    Test = require('../dist/models/AptitudeTest').default;
++    Attempt = require('../dist/models/AptitudeAttempt').default;
++    tokens = require('../dist/utils/auth').generateTokens;
++    await Promise.all([User.init(), Question.init(), Test.init(), Attempt.init()]);
++    const makeUser = (name, role) => User.create({ email: `${name}@example.test`, password: 'Test-only-934!pass', profile: { firstName: name, lastName: 'Test' }, auth: { role } });
++    admin = await makeUser('admin', 'admin'); student = await makeUser('student', 'user'); other = await makeUser('other', 'user');
++    adminToken = tokens(String(admin._id)).accessToken;
++    studentToken = tokens(String(student._id)).accessToken;
++    otherToken = tokens(String(other._id)).accessToken;
++    app = express(); app.use(express.json());
++    app.use(adminBase, require('../dist/routes/aptitudeAdmin.routes').default);
++    app.use(studentBase, require('../dist/routes/aptitudeStudent.routes').default);
++    app.use((error, _req, res, _next) => res.status(500).json({ message: error.message }));
++  }, 60000);
++
++  afterAll(async () => {
++    try {
++    if (imagePublicId) await images.deleteQuestionImage(imagePublicId);
++    if (mongoose.connection.readyState === 1) {
++      if (mongoose.connection.name !== databaseName || !/^aptitude_verify_[a-f0-9]{20}$/.test(databaseName)) throw new Error('Refusing unsafe database cleanup.');
++      await mongoose.connection.dropDatabase();
++    }
++    } finally { await mongoose.disconnect(); }
++  }, 30000);
++
++  test('admin routes enforce identity and validate IDs and malformed input', async () => {
++    await request(app).get(`${adminBase}/tests`).expect(401);
++    await as('post', `${adminBase}/questions`, studentToken).send(question).expect(403);
++    await as('put', `${adminBase}/questions/invalid`).send(question).expect(400);
++    await as('post', `${adminBase}/questions`).send({ ...question, options: { A: '3' } }).expect(400);
++    await as('post', `${adminBase}/questions`).send({ ...question, options: '{invalid' }).expect(400);
++    await as('post', `${adminBase}/questions/bulk`).send({ meta: '{}' }).expect(400);
++  });
++
++  test('draft, bank shortage, bulk creation, search, edit and publish work through HTTP', async () => {
++    const draft = await as('post', `${adminBase}/tests`).send(testData).expect(201);
++    testId = draft.body.test._id; expect(draft.body.test.isPublished).toBe(false);
++    expect((await as('get', `${studentBase}/tests`, studentToken)).body.tests).toHaveLength(0);
++    await as('patch', `${adminBase}/tests/${testId}/publish`).send({ isPublished: true }).expect(422);
++    const bulk = await as('post', `${adminBase}/questions/bulk`).send({ questions: [question, { ...question, questionText: 'Which value equals 2+2?' }, {}] }).expect(207);
++    expect(bulk.body).toMatchObject({ createdCount: 2, failedCount: 1 });
++    const id = bulk.body.created[0]._id;
++    await as('put', `${adminBase}/questions/${id}`).send({ explanation: 'Updated explanation.' }).expect(200);
++    const literal = await as('get', `${adminBase}/questions?search=${encodeURIComponent('[')}&page=NaN`).expect(200);
++    expect(literal.body.total).toBe(0);
++    await as('patch', `${adminBase}/questions/${id}/status`).send({ status: 'bad' }).expect(400);
++    await as('patch', `${adminBase}/tests/${testId}/publish`).send({ isPublished: true }).expect(200);
++    expect((await as('get', `${studentBase}/tests`, studentToken)).body.tests[0].availability.ready).toBe(true);
++  });
++
++  test('multipart images render without Cloudinary and invalid uploads fail', async () => {
++    await as('post', `${adminBase}/questions`).field('category', 'logical-reasoning').field('correctOption', 'A')
++      .attach('image', Buffer.from('not a picture'), 'fake.png').expect(400);
++    const jpeg = await sharp({ create: { width: 30, height: 20, channels: 3, background: 'white' } }).jpeg().toBuffer();
++    const saved = await as('post', `${adminBase}/questions`).field('category', 'technical-quiz').field('roundType', 'technical')
++      .field('difficulty', 'hard').field('correctOption', 'A').attach('image', jpeg, 'question.jpg').expect(201);
++    imagePublicId = saved.body.question.imagePublicId; imageUrl = saved.body.question.imageUrl;
++    const asset = await request(app).get(imageUrl).expect(200);
++    expect(asset.headers['content-type']).toContain('image/webp');
++    expect(asset.headers['cross-origin-resource-policy']).toBe('cross-origin');
++  });
++
++  test('concurrent starts produce one attempt, whose active answers stay private', async () => {
++    const starts = await Promise.all(Array.from({ length: 5 }, () => as('post', `${studentBase}/tests/${testId}/start`, studentToken)));
++    starts.forEach(result => expect([200, 201]).toContain(result.status));
++    expect(new Set(starts.map(result => result.body.attemptId)).size).toBe(1);
++    attemptId = starts[0].body.attemptId;
++    expect(await Attempt.countDocuments({ user: student._id })).toBe(1);
++    expect((await Question.find({ roundType: 'aptitude' })).every(q => q.timesUsed === 1)).toBe(true);
++    const paper = await as('get', `${studentBase}/attempts/${attemptId}`, studentToken).expect(200);
++    expect(paper.body.questions).toHaveLength(2);
++    expect(paper.body.questions.every(q => !('correctOption' in q) && !('explanation' in q) && q.marks === 2)).toBe(true);
++    await as('get', `${studentBase}/attempts/${attemptId}`, otherToken).expect(404);
++    await as('get', `${studentBase}/attempts/${attemptId}/result`, studentToken).expect(409);
++    await as('post', `${studentBase}/attempts/${attemptId}/submit`, otherToken).send({}).expect(404);
++  });
++
++  test('save, resume, review flags and weighted submission persist; test edits do not change a running exam', async () => {
++    const paper = (await as('get', `${studentBase}/attempts/${attemptId}`, studentToken)).body;
++    const [first, second] = paper.questions;
++    await as('put', `${adminBase}/questions/${first._id}`).send({ correctOption: 'D' }).expect(409);
++    await as('delete', `${adminBase}/questions/${first._id}`).expect(409);
++    await as('post', `${studentBase}/attempts/${attemptId}/response`, studentToken).send({ questionId: first._id, selectedOption: 'B', markedForReview: true, timeSpentSeconds: 3 }).expect(200);
++    const changedPlan = { ...testData.difficultyPlan, easy: { count: 2, marksPerQuestion: 5 } };
++    await as('put', `${adminBase}/tests/${testId}`).send({ difficultyPlan: changedPlan, durationMinutes: 10 }).expect(200);
++    await as('patch', `${adminBase}/tests/${testId}/publish`).send({ isPublished: false }).expect(200);
++    expect((await as('post', `${studentBase}/tests/${testId}/start`, studentToken)).body.attemptId).toBe(attemptId);
++    const resumed = (await as('get', `${studentBase}/attempts/${attemptId}`, studentToken)).body;
++    expect(resumed.responses[0]).toMatchObject({ selectedOption: 'B', status: 'answered-marked-for-review' });
++    expect(resumed.questions[0].marks).toBe(2);
++    await as('post', `${studentBase}/attempts/${attemptId}/submit`, studentToken).send({ responses: [{ questionId: second._id, selectedOption: 'A', markedForReview: false, timeSpentSeconds: 4 }] }).expect(200);
++    const result = (await as('get', `${studentBase}/attempts/${attemptId}/result`, studentToken).expect(200)).body;
++    expect(result).toMatchObject({ score: 2, totalMarks: 4, correctCount: 1, incorrectCount: 1, accuracyPercent: 50, passStatus: 'pass' });
++    expect(result.aiAnalysis.categoryPerformance[0].accuracy).toBe(50);
++    expect(result.review[0].correctOption).toBe('B');
++    const submittedAt = (await Attempt.findById(attemptId)).submittedAt.toISOString();
++    await as('post', `${studentBase}/attempts/${attemptId}/submit`, studentToken).send({}).expect(200);
++    expect((await Attempt.findById(attemptId)).submittedAt.toISOString()).toBe(submittedAt);
++    await as('post', `${studentBase}/attempts/${attemptId}/response`, studentToken).send({ questionId: second._id, selectedOption: 'B', markedForReview: false, timeSpentSeconds: 4 }).expect(409);
++  });
++
++  test('history and admin statistics reflect the same scores and block controls protect admins', async () => {
++    const history = (await as('get', `${studentBase}/attempts`, studentToken).expect(200)).body;
++    expect(history.attempts[0]).toMatchObject({ attemptId, status: 'completed', score: 2 });
++    expect((await as('get', `${studentBase}/attempts`, otherToken)).body.attempts).toHaveLength(0);
++    const stats = (await as('get', `${adminBase}/dashboard`).expect(200)).body;
++    expect(stats).toMatchObject({ totalStudents: 1, totalAttempts: 1, averageScorePercent: 50 });
++    const students = (await as('get', `${adminBase}/students`).expect(200)).body.students;
++    expect(students[0]).toMatchObject({ userId: String(student._id), avgScorePercent: 50, isBlocked: false });
++    await as('patch', `${adminBase}/students/${admin._id}/block`).send({ isBlocked: true }).expect(404);
++    const blocked = await as('patch', `${adminBase}/students/${student._id}/block`).send({ isBlocked: true }).expect(200);
++    expect(Object.keys(blocked.body).sort()).toEqual(['isBlocked', 'userId']);
++    await as('get', `${studentBase}/tests`, studentToken).expect(401);
++    await as('patch', `${adminBase}/students/${student._id}/block`).send({ isBlocked: false }).expect(200);
++    studentToken = tokens(String(student._id), 1).accessToken;
++    await as('get', `${studentBase}/tests`, studentToken).expect(200);
++  });
++
++  test('expired attempts ignore late answers, release their active key, and allow a fresh retake', async () => {
++    await as('patch', `${adminBase}/tests/${testId}/publish`).send({ isPublished: true }).expect(200);
++    const started = await as('post', `${studentBase}/tests/${testId}/start`, studentToken).expect(201);
++    const id = started.body.attemptId;
++    expect(id).not.toBe(attemptId);
++    const attempt = await Attempt.findById(id);
++    await Attempt.updateOne({ _id: id }, { $set: { startedAt: new Date(Date.now() - 11 * 60000) } });
++    await as('post', `${studentBase}/attempts/${id}/submit`, studentToken).send({ responses: [{ questionId: String(attempt.questions[0]), selectedOption: 'B', markedForReview: false, timeSpentSeconds: 1 }] }).expect(200);
++    const result = (await as('get', `${studentBase}/attempts/${id}/result`, studentToken)).body;
++    expect(result).toMatchObject({ score: 0, unansweredCount: 2, autoSubmitted: true });
++    expect((await Attempt.findById(id)).activeKey).toBeUndefined();
++    await as('post', `${studentBase}/tests/${testId}/start`, studentToken).expect(201);
++  });
++});
+--- a/frontend/src/components/aptitude/QuestionPalette.tsx
++++ b/frontend/src/components/aptitude/QuestionPalette.tsx
+@@ -1,6 +1,7 @@
+ import { PaletteStatus } from '../../store/aptitudeStore';
+ 
+ interface PaletteProps {
++  disabled?: boolean;
+   total: number;
+   currentIndex: number;
+   statuses: PaletteStatus[];
+@@ -23,11 +24,11 @@
+   { status: 'answered-marked-for-review', label: 'Answered & Marked' },
+ ];
+ 
+-export default function QuestionPalette({ total, currentIndex, statuses, onNavigate }: PaletteProps) {
++export default function QuestionPalette({ total, currentIndex, statuses, onNavigate, disabled }: PaletteProps) {
+   const answered = statuses.filter((s) => s === 'answered' || s === 'answered-marked-for-review').length;
+ 
+   return (
+-    <aside className="w-64 shrink-0 rounded-xl border border-border bg-card p-4">
++    <aside className="w-full lg:w-64 shrink-0 rounded-xl border border-border bg-card p-4">
+       <div className="mb-3 flex items-center justify-between text-sm text-muted-foreground">
+         <span>Answered: <span className="text-emerald-700 font-semibold">{answered}</span></span>
+         <span>Remaining: <span className="text-destructive font-semibold">{total - answered}</span></span>
+@@ -36,6 +37,7 @@
+       <div className="grid grid-cols-5 gap-2">
+         {Array.from({ length: total }).map((_, i) => (
+           <button
++            disabled={disabled}
+             key={i}
+             onClick={() => onNavigate(i)}
+             aria-current={i === currentIndex}
+--- a/frontend/src/pages/admin/aptitude/QuestionManager.tsx
++++ b/frontend/src/pages/admin/aptitude/QuestionManager.tsx
+@@ -244,7 +244,7 @@
+             {questions.length === 0 && (
+               <tr>
+                 <td colSpan={9} className="p-6 text-center text-muted-foreground">
+-                  {loading ? 'Loading questions?' : 'No questions match these filters.'}
++                  {loading ? 'Loading questions...' : 'No questions match these filters.'}
+                 </td>
+               </tr>
+             )}
+@@ -257,6 +257,7 @@
+ 
+ function BulkUploadButton({ onDone, onError }: { onDone: () => void; onError: (msg: string) => void }) {
+   const [open, setOpen] = useState(false);
++  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+   const [saving, setSaving] = useState(false);
+   const [localError, setLocalError] = useState<string | null>(null);
+   const [metaJson, setMetaJson] = useState(
+@@ -268,14 +269,19 @@
+     setLocalError(null);
+     setSaving(true);
+     try {
+-      const form = new FormData(e.currentTarget);
++      const metadata = JSON.parse(metaJson);
++      if (!Array.isArray(metadata)) throw new Error('Metadata must be a JSON array.');
++      const form = new FormData();
+       form.set('meta', metaJson);
+-      const files = form.getAll('images') as File[];
+-      if (!files.some(file => file.size)) form.delete('images');
++      selectedFiles.forEach(file => form.append('images', file));
+       const { data } = await api.post('/api/admin/aptitude/questions/bulk', form);
+       if (data.failedCount > 0) {
+-        setLocalError(`${data.createdCount} succeeded, ${data.failedCount} failed: ${JSON.stringify(data.failed)}`);
++        const failedIndices = new Set<number>(data.failed.map((failure: { index: number }) => failure.index));
++        setMetaJson(JSON.stringify(metadata.filter((_, index) => failedIndices.has(index)), null, 2));
++        setSelectedFiles(selectedFiles.filter((_, index) => failedIndices.has(index)));
++        setLocalError(`${data.createdCount} saved. Only the ${data.failedCount} failed entries remain below; correct them and retry. ${data.failed.map((failure: { error: string }) => failure.error).join(' ')}`);
+       } else {
++        setSelectedFiles([]);
+         setOpen(false);
+       }
+       onDone();
+@@ -299,12 +305,13 @@
+             <h2 className="mb-3 text-lg font-semibold">Bulk Upload Questions</h2>
+             <p className="mb-3 text-xs text-muted-foreground">
+               Select images in the exact order you list them in the meta JSON below (image #1 ↔ meta entry #1, etc).
+-              Make sure the array length matches the number of images you select.
++              The array length must match the image count. Images are optional when every entry has questionText and all four options (A, B, C, D).
+             </p>
+             {localError && (
+               <div className="mb-3 rounded-lg border border-destructive/30 bg-red-50 p-2 text-xs text-destructive">{localError}</div>
+             )}
+-            <input type="file" name="images" accept="image/*" multiple className="mb-3 w-full text-sm" />
++            <input type="file" name="images" accept="image/png,image/jpeg,image/webp,image/gif" multiple onChange={e => setSelectedFiles(Array.from(e.target.files || []))} className="mb-3 w-full text-sm" />
++            <p className="mb-3 text-xs text-muted-foreground">Queued images: {selectedFiles.length ? selectedFiles.map(file => file.name).join(', ') : 'None (text questions)'}</p>
+             <textarea
+               value={metaJson}
+               onChange={(e) => setMetaJson(e.target.value)}
+--- a/frontend/src/pages/admin/aptitude/StudentManager.tsx
++++ b/frontend/src/pages/admin/aptitude/StudentManager.tsx
+@@ -100,7 +100,7 @@
+             {students.length === 0 && (
+               <tr>
+                 <td colSpan={7} className="p-6 text-center text-muted-foreground">
+-                  {loading ? 'Loading students?' : 'No students with completed attempts found.'}
++                  {loading ? 'Loading students...' : 'No students with completed attempts found.'}
+                 </td>
+               </tr>
+             )}
+--- a/frontend/src/pages/admin/aptitude/TestManager.tsx
++++ b/frontend/src/pages/admin/aptitude/TestManager.tsx
+@@ -168,7 +168,7 @@
+             disabled={saving}
+             className="w-fit rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+           >
+-            {saving ? 'Creating…' : 'Create Test'}
++            {saving ? 'Saving...' : editing ? 'Save Changes' : 'Create Draft'}
+           </button>
+         </form>
+       )}
+@@ -208,7 +208,7 @@
+             {tests.length === 0 && (
+               <tr>
+                 <td colSpan={6} className="p-6 text-center text-muted-foreground">
+-                  {loading ? 'Loading tests?' : 'No tests created yet.'}
++                  {loading ? 'Loading tests...' : 'No tests created yet.'}
+                 </td>
+               </tr>
+             )}
+--- a/frontend/src/pages/aptitude/ExamRoom.tsx
++++ b/frontend/src/pages/aptitude/ExamRoom.tsx
+@@ -18,6 +18,9 @@
+     submitted,
+     submitting,
+     saving,
++    navigating,
++    flushCurrent,
++    reset,
+     attemptId: loadedAttemptId,
+     loadAttempt,
+     goTo,
+@@ -35,7 +38,14 @@
+ 
+   useEffect(() => {
+     if (attemptId) loadAttempt(attemptId);
+-  }, [attemptId, loadAttempt]);
++    return reset;
++  }, [attemptId, loadAttempt, reset]);
++
++  useEffect(() => {
++    if (loading || submitted || !questions.length) return;
++    const interval = setInterval(() => { if (!useAptitudeStore.getState().submitting) void flushCurrent(); }, 15000);
++    return () => clearInterval(interval);
++  }, [loading, submitted, questions.length, flushCurrent]);
+ 
+   useEffect(() => {
+     if (submitted && loadedAttemptId === attemptId && !loading) navigate(`/aptitude/attempts/${attemptId}/result`, { replace: true });
+@@ -78,7 +88,7 @@
+   }, [submit]);
+ 
+   if (loading) return <CenteredMessage text="Loading your exam…" />;
+-  if (error && !questions.length) return <CenteredMessage text={error} isError />;
++  if (error && !questions.length) return <div className="px-6 pt-32"><p role="alert">{error}</p><button onClick={() => attemptId && loadAttempt(attemptId)} className="mt-4 text-primary underline">Retry loading exam</button></div>;
+   if (!questions.length) return <CenteredMessage text="No questions loaded." isError />;
+ 
+   const q = questions[currentIndex];
+@@ -87,10 +97,10 @@
+ 
+   return (
+     <div ref={containerRef} className="min-h-screen bg-background pt-16 text-foreground">
+-      {error && <p role="alert" className="bg-red-50 p-4 text-red-700">{error}</p>}
++      {error && <p role="alert" className="bg-red-50 p-4 text-red-700">{error} <button disabled={submitting || navigating} onClick={() => { setConfirmSubmitOpen(false); void submit(deadline ? Date.now() >= deadline.getTime() : false); }} className="underline">Retry submission</button></p>}
+       <p role="status" className="px-6 text-sm text-muted-foreground">{submitting ? 'Submitting…' : saving ? 'Saving answer…' : 'Answers save automatically.'}</p>
+       {/* Top bar */}
+-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-background/95 px-6 py-3 backdrop-blur">
++      <header className="sticky top-0 z-10 flex flex-wrap gap-2 items-center justify-between border-b border-border bg-background/95 px-6 py-3 backdrop-blur">
+         <div>
+           <p className="text-sm text-muted-foreground">
+             Question {currentIndex + 1} of {questions.length} · {q.category.replace(/-/g, ' ')} · <span className="uppercase">{q.difficulty}</span>
+@@ -99,10 +109,10 @@
+         {deadline && <Timer deadline={deadline} onExpire={handleExpire} />}
+       </header>
+ 
+-      <div className="mx-auto flex max-w-7xl gap-6 p-6">
++      <div className="mx-auto flex max-w-7xl flex-col lg:flex-row gap-6 p-4 sm:p-6">
+         {/* Question area */}
+         <main className="flex-1">
+-          <div className="rounded-xl border border-border bg-card p-4">
++          {q.imageUrl && <div className="rounded-xl border border-border bg-card p-4">
+             <div className="mb-3 flex items-center justify-end gap-2">
+               <button
+                 onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}
+@@ -130,7 +140,7 @@
+                 draggable={false}
+               />}
+             </div>
+-          </div>
++          </div>}
+ 
+           {q.questionText && <p className="mt-4 whitespace-pre-wrap text-lg">{q.questionText}</p>}
+           {/* Options */}
+@@ -138,7 +148,7 @@
+             {(['A', 'B', 'C', 'D'] as const).map((opt) => (
+               <button
+                 key={opt}
+-                disabled={submitting}
++                disabled={submitting || navigating}
+                 onClick={() => selectOption(opt)}
+                 className={`rounded-lg border px-4 py-3 text-left font-medium transition-colors ${
+                   r?.selectedOption === opt
+@@ -156,38 +166,38 @@
+ 
+           {/* Controls */}
+           <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+-            <div className="flex gap-2">
++            <div className="flex flex-wrap gap-2">
+               <button
+                 onClick={() => goTo(currentIndex - 1)}
+-                disabled={currentIndex === 0}
++                disabled={currentIndex === 0 || submitting || navigating}
+                 className="rounded-lg bg-secondary px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-40"
+               >
+                 ← Previous
+               </button>
+               <button
+-                onClick={clearResponse}
++                disabled={submitting || navigating} onClick={clearResponse}
+                 className="rounded-lg bg-secondary px-4 py-2 text-sm font-medium hover:bg-muted"
+               >
+                 Clear Response
+               </button>
+               <button
+-                onClick={toggleMarkForReview}
+-                className="rounded-lg bg-violet-700 px-4 py-2 text-sm font-medium hover:bg-violet-600"
++                disabled={submitting || navigating} onClick={toggleMarkForReview}
++                className="rounded-lg bg-violet-700 text-white px-4 py-2 text-sm font-medium hover:bg-violet-600"
+               >
+                 Mark for Review & Next
+               </button>
+             </div>
+ 
+-            <div className="flex gap-2">
+-              <button
+-                onClick={saveAndNext}
++            <div className="flex flex-wrap gap-2">
++              <button
++                disabled={submitting || navigating} onClick={saveAndNext}
+                 className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
+               >
+                 {currentIndex < questions.length - 1 ? 'Save & Next →' : 'Save'}
+               </button>
+               <button
+-                onClick={() => setConfirmSubmitOpen(true)}
+-                className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold hover:bg-emerald-500"
++                disabled={submitting || navigating} onClick={() => setConfirmSubmitOpen(true)}
++                className="rounded-lg bg-emerald-600 text-white px-5 py-2 text-sm font-semibold hover:bg-emerald-500"
+               >
+                 Submit Test
+               </button>
+@@ -195,7 +205,7 @@
+           </div>
+         </main>
+ 
+-        <QuestionPalette total={questions.length} currentIndex={currentIndex} statuses={statuses} onNavigate={goTo} />
++        <QuestionPalette total={questions.length} currentIndex={currentIndex} statuses={statuses} onNavigate={goTo} disabled={submitting || navigating} />
+       </div>
+ 
+       {confirmSubmitOpen && (
+@@ -203,7 +213,7 @@
+           answered={statuses.filter((s) => s === 'answered' || s === 'answered-marked-for-review').length}
+           total={questions.length}
+           onCancel={() => setConfirmSubmitOpen(false)}
+-          onConfirm={() => submit(false)}
++          onConfirm={() => { setConfirmSubmitOpen(false); void submit(false); }}
+         />
+       )}
+     </div>
+@@ -232,7 +242,7 @@
+           <button onClick={onCancel} className="rounded-lg bg-secondary px-4 py-2 text-sm hover:bg-muted">
+             Keep Reviewing
+           </button>
+-          <button onClick={onConfirm} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold hover:bg-emerald-500">
++          <button onClick={onConfirm} className="rounded-lg bg-emerald-600 text-white px-4 py-2 text-sm font-semibold hover:bg-emerald-500">
+             Submit Now
+           </button>
+         </div>
+--- a/frontend/src/pages/aptitude/ResultsDashboard.tsx
++++ b/frontend/src/pages/aptitude/ResultsDashboard.tsx
+@@ -1,5 +1,5 @@
+ import { useEffect, useState } from 'react';
+-import { useParams } from 'react-router-dom';
++import { Link, useParams } from 'react-router-dom';
+ import api, { aptitudeImageUrl } from '../../lib/aptitudeApi';
+ import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+ 
+@@ -18,6 +18,7 @@
+ }
+ 
+ interface AIAnalysis {
++  source?: 'computed' | 'ai';
+   strongTopics: string[];
+   weakTopics: string[];
+   categoryPerformance: { category: string; accuracy: number }[];
+@@ -50,6 +51,7 @@
+ 
+ export default function ResultsDashboard() {
+   const { attemptId } = useParams<{ attemptId: string }>();
++  const [reload, setReload] = useState(0);
+   const [result, setResult] = useState<Result | null>(null);
+   const [error, setError] = useState<string | null>(null);
+ 
+@@ -59,11 +61,11 @@
+     let active = true;
+     if (attemptId) api.get(`/api/aptitude/attempts/${attemptId}/result`)
+       .then(({ data }) => { if (active) setResult(data); })
+-      .catch(error => { if (active) setError(error?.response?.data?.message || 'Could not load results. Please reload to retry.'); });
++      .catch(error => { if (active) setError(error?.response?.data?.message || error?.response?.data?.error || 'Could not load results. Please reload to retry.'); });
+     return () => { active = false; };
+-  }, [attemptId]);
+-
+-  if (error) return <p role="alert" className="pt-32 px-6">{error}</p>;
++  }, [attemptId, reload]);
++
++  if (error) return <div className="pt-32 px-6"><p role="alert">{error}</p><button onClick={() => setReload(v => v + 1)} className="text-primary underline">Retry</button> ? <Link to="/aptitude">Back to Tests</Link></div>;
+   if (!result) {
+     return (
+       <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">Loading results…</div>
+@@ -79,6 +81,7 @@
+   return (
+     <div className="min-h-screen bg-background px-6 py-20 text-foreground">
+       <div className="mx-auto max-w-5xl space-y-8">
++        <div className="flex justify-between"><Link to="/aptitude" className="text-primary underline">Back to Tests & Attempts</Link><button onClick={() => setReload(v => v + 1)} className="text-primary underline">Refresh Analysis</button></div>
+         {/* Score header */}
+         <section className="flex flex-col items-center gap-6 rounded-xl border border-border bg-card p-8 sm:flex-row sm:justify-between">
+           <ScoreMeter percent={result.scorePercent} />
+@@ -148,7 +151,7 @@
+                 </div>
+                 {item.questionImageUrl && <img src={aptitudeImageUrl(item.questionImageUrl)} alt={`Question ${i + 1}`} className="mt-3 max-h-64 rounded-lg bg-white" />}
+                 {item.questionText && <p className="mt-3 whitespace-pre-wrap">{item.questionText}</p>}
+-                {item.options && <ul className="mt-3 space-y-1 text-sm">
++                {item.options && Object.values(item.options).some(Boolean) && <ul className="mt-3 space-y-1 text-sm">
+                   {Object.entries(item.options).map(([option, text]) => <li key={option}><strong>{option}.</strong> {text}</li>)}
+                 </ul>}
+                 <div className="mt-3 flex gap-6 text-sm">
+@@ -220,9 +223,9 @@
+   return (
+     <section className="rounded-xl border border-primary/20 bg-primary/10 p-6">
+       <div className="mb-4 flex items-center justify-between">
+-        <h2 className="text-lg font-semibold text-primary">AI Performance Analysis</h2>
++        <h2 className="text-lg font-semibold text-primary">{analysis.source === 'ai' ? 'AI Performance Analysis' : 'Performance Analysis'}</h2>
+         <span className="rounded-full bg-primary/20 px-3 py-1 text-sm font-medium text-primary">
+-          Placement Readiness: {analysis.placementReadinessScore}%
++          Test Score: {analysis.placementReadinessScore}%
+         </span>
+       </div>
+ 
+--- a/frontend/src/pages/aptitude/TestSelection.tsx
++++ b/frontend/src/pages/aptitude/TestSelection.tsx
+@@ -1,80 +1,79 @@
+-import { useEffect, useState } from 'react';
+-import { useNavigate } from 'react-router-dom';
++import { useEffect, useRef, useState } from 'react';
++import { Link, useNavigate } from 'react-router-dom';
+ import api from '../../lib/aptitudeApi';
+ 
+-
+ interface TestSummary {
+-  _id: string;
+-  title: string;
+-  roundType: string;
+-  categories: string[];
+-  durationMinutes: number;
+-  totalMarks: number;
++  _id: string; title: string; roundType: string; categories: string[];
++  durationMinutes: number; totalMarks: number;
++  difficultyPlan: Record<string, { count: number }>;
++  availability: { ready: boolean };
+ }
+-
++interface AttemptSummary {
++  attemptId: string; testId: string; title: string; status: string;
++  startedAt: string; score: number; totalMarks: number;
++}
+ export default function TestSelection() {
+   const [tests, setTests] = useState<TestSummary[]>([]);
++  const [attempts, setAttempts] = useState<AttemptSummary[]>([]);
+   const [loading, setLoading] = useState(true);
+   const [error, setError] = useState<string | null>(null);
+   const [startingId, setStartingId] = useState<string | null>(null);
++  const [page, setPage] = useState(1);
++  const [pages, setPages] = useState(1);
++  const [reload, setReload] = useState(0);
++  const starting = useRef(false);
+   const navigate = useNavigate();
+ 
+   useEffect(() => {
+-    api
+-      .get('/api/aptitude/tests')
+-      .then(({ data }) => setTests(data.tests))
+-      .catch(error => setError(error?.response?.data?.message || 'Could not load tests. Please reload to retry.'))
+-      .finally(() => setLoading(false));
+-  }, []);
++    let active = true;
++    setLoading(true); setError(null);
++    Promise.all([api.get('/api/aptitude/tests'), api.get('/api/aptitude/attempts', { params: { page } })])
++      .then(([tests, history]) => { if (active) { setTests(tests.data.tests); setAttempts(history.data.attempts); setPages(history.data.pages); } })
++      .catch(error => { if (active) setError(error?.response?.data?.message || error?.response?.data?.error || 'Could not load aptitude tests. Please retry.'); })
++      .finally(() => { if (active) setLoading(false); });
++    return () => { active = false; };
++  }, [page, reload]);
+ 
+   const handleStart = async (testId: string) => {
+-    setStartingId(testId);
+-    setError(null);
++    if (starting.current) return;
++    starting.current = true; setStartingId(testId); setError(null);
+     try {
+       const { data } = await api.post(`/api/aptitude/tests/${testId}/start`);
+       navigate(`/aptitude/attempts/${data.attemptId}`);
+     } catch (error: any) {
+-      setError(error?.response?.data?.message || 'Could not start this test. Please try again.');
+-    } finally {
+-      setStartingId(null);
+-    }
++      setError(error?.response?.data?.message || error?.response?.data?.error || 'Could not start this test. Please try again.');
++    } finally { starting.current = false; setStartingId(null); }
+   };
+ 
+   return (
+-    <div className="min-h-screen bg-background px-6 py-20 text-foreground">
+-      <div className="mx-auto max-w-4xl">
+-        <h1 className="text-2xl font-bold">Aptitude & Technical Tests</h1>
+-        {error && <p role="alert" className="my-4 text-destructive">{error}</p>}
+-        <p className="mt-1 text-muted-foreground">Timed, randomized tests — every attempt gets a fresh question set.</p>
+-
+-        {loading ? (
+-          <p className="mt-8 text-muted-foreground">Loading tests…</p>
+-        ) : tests.length === 0 ? (
+-          <p className="mt-8 text-muted-foreground">No tests are published yet. Check back soon.</p>
+-        ) : (
+-          <div className="mt-8 grid gap-4">
+-            {tests.map((t) => (
+-              <div key={t._id} className="flex items-center justify-between rounded-xl border border-border bg-card p-5">
+-                <div>
+-                  <h2 className="font-semibold">{t.title}</h2>
+-                  <p className="mt-1 text-sm text-muted-foreground">
+-                    {t.categories.map((c) => c.replace(/-/g, ' ')).join(', ')} · {t.durationMinutes} min · {t.totalMarks} marks
+-                  </p>
+-                  <span className="mt-2 inline-block rounded-full bg-secondary px-2.5 py-0.5 text-xs uppercase text-muted-foreground">
+-                    {t.roundType}
+-                  </span>
+-                </div>
+-                <button
+-                  onClick={() => handleStart(t._id)}
+-                  disabled={startingId === t._id}
+-                  className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+-                >
+-                  {startingId === t._id ? 'Starting…' : 'Start Test'}
+-                </button>
++    <div className="min-h-screen bg-background px-4 py-20 text-foreground">
++      <div className="mx-auto max-w-4xl space-y-6">
++        <div><h1 className="text-2xl font-bold">Aptitude & Technical Tests</h1>
++          <p className="mt-1 text-muted-foreground">Timed tests with saved answers and question reviews.</p></div>
++        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">Before starting: the timer continues if you leave. Switching tabs or minimizing the exam submits your attempt automatically.</p>
++        {error && <div role="alert" className="text-destructive">{error} <button onClick={() => setReload(v => v + 1)} className="underline">Retry</button></div>}
++        {loading ? <p>Loading tests...</p> : tests.length === 0 ? <p>No tests are published yet.</p> :
++          <div className="grid gap-4">{tests.map(test => {
++            const active = attempts.find(a => a.testId === test._id && a.status === 'in-progress');
++            return <div key={test._id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-5">
++              <div><h2 className="font-semibold">{test.title}</h2>
++                <p className="mt-1 text-sm text-muted-foreground">{Object.values(test.difficultyPlan).reduce((sum, level) => sum + level.count, 0)} questions | {test.durationMinutes} min | {test.totalMarks} marks</p>
++                <p className="text-sm text-muted-foreground">{test.categories.map(c => c.replace(/-/g, ' ')).join(', ')}</p>
++                {!test.availability.ready && !active && <p className="mt-2 text-sm text-amber-700">Temporarily unavailable while the question bank is updated.</p>}
+               </div>
+-            ))}
+-          </div>
+-        )}
++              <button onClick={() => handleStart(test._id)} disabled={!!startingId || (!active && !test.availability.ready)} className="rounded-lg bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50">
++                {startingId === test._id ? 'Starting...' : active ? 'Resume Test' : 'Start Test'}
++              </button>
++            </div>;
++          })}</div>}
++        <section className="space-y-3"><h2 className="text-xl font-semibold">Your Attempts</h2>
++          {!loading && !attempts.length && <p className="text-muted-foreground">Your saved tests and results will appear here.</p>}
++          {attempts.map(attempt => <div key={attempt.attemptId} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4">
++            <div><p className="font-medium">{attempt.title}</p><p className="text-sm text-muted-foreground">{new Date(attempt.startedAt).toLocaleString()} | {attempt.status === 'completed' ? `${attempt.score}/${attempt.totalMarks} marks` : 'In progress'}</p></div>
++            <Link to={`/aptitude/attempts/${attempt.attemptId}${attempt.status === 'completed' ? '/result' : ''}`} className="text-primary underline">{attempt.status === 'completed' ? 'View Result' : 'Resume Test'}</Link>
++          </div>)}
++          {pages > 1 && <div className="flex gap-4"><button disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {pages}</span><button disabled={page >= pages || loading} onClick={() => setPage(page + 1)}>Next</button></div>}
++        </section>
+       </div>
+     </div>
+   );
+--- a/frontend/src/store/aptitudeStore.ts
++++ b/frontend/src/store/aptitudeStore.ts
+@@ -13,8 +13,9 @@
+ interface AptitudeState {
+   attemptId: string | null; deadline: Date | null; questions: Question[];
+   responses: Record<string, ResponseState>; currentIndex: number;
+-  loading: boolean; saving: boolean; submitting: boolean; error: string | null; submitted: boolean;
++  loading: boolean; navigating: boolean; saving: boolean; submitting: boolean; error: string | null; submitted: boolean;
+   loadAttempt: (attemptId: string) => Promise<void>;
++  flushCurrent: () => Promise<boolean>;
+   goTo: (index: number) => Promise<void>;
+   selectOption: (option: OptionKey) => void;
+   clearResponse: () => void; toggleMarkForReview: () => void;
+@@ -23,11 +24,13 @@
+ let enteredAt = Date.now();
+ let saveQueue: Promise<unknown> = Promise.resolve();
+ let pendingSaves = 0;
++let generation = 0;
++let dirty = new Map<string, number>();
+ const empty = { attemptId: null, deadline: null, questions: [], responses: {}, currentIndex: 0,
+-  loading: false, saving: false, submitting: false, error: null, submitted: false };
++  loading: false, navigating: false, saving: false, submitting: false, error: null, submitted: false };
+ const marked = (r?: ResponseState) => r?.status === 'marked-for-review' || r?.status === 'answered-marked-for-review';
+ const payload = (r: ResponseState) => ({ questionId: r.question, selectedOption: r.selectedOption,
+-  markedForReview: marked(r), timeSpentSeconds: r.timeSpentSeconds || 0 });
++  markedForReview: marked(r), visited: r.status !== 'not-visited', timeSpentSeconds: r.timeSpentSeconds || 0 });
+ 
+ export const useAptitudeStore = create<AptitudeState>((set, get) => {
+   const trackTime = () => {
+@@ -36,6 +39,7 @@
+     if (!q) return;
+     const r = responses[q._id] || { question: q._id, selectedOption: null, status: 'not-answered', timeSpentSeconds: 0 };
+     set({ responses: { ...responses, [q._id]: { ...r, timeSpentSeconds: (r.timeSpentSeconds || 0) + Math.max(0, (Date.now() - enteredAt) / 1000) } } });
++    dirty.set(q._id, (dirty.get(q._id) || 0) + 1);
+     enteredAt = Date.now();
+   };
+   const saveCurrent = (): Promise<boolean> => {
+@@ -44,22 +48,26 @@
+     const q = questions[currentIndex];
+     if (!q || !attemptId || submitted) return Promise.resolve(false);
+     const data = payload(responses[q._id]);
++    const currentGeneration = generation;
++    const revision = dirty.get(q._id);
+     pendingSaves++;
+     set({ saving: true });
+     const task = saveQueue.then(async () => {
+       try {
+         await api.post(`/api/aptitude/attempts/${attemptId}/response`, data);
+-        if (get().attemptId === attemptId) set({ error: null });
++        if (currentGeneration === generation) {
++          if (dirty.get(q._id) === revision) dirty.delete(q._id);
++          set({ error: null });
++        }
+         return true;
+       } catch (error: any) {
+-        if (get().attemptId === attemptId) {
++        if (currentGeneration === generation) {
+           if (error?.response?.status === 409 && error.response.data?.submitted) set({ submitted: true });
+-          else set({ error: error?.response?.data?.message || 'Could not save your answer. Please retry.' });
++          else set({ error: error?.response?.data?.message || error?.response?.data?.error || 'Could not save your answer. Please retry.' });
+         }
+         return false;
+       } finally {
+-        pendingSaves--;
+-        if (get().attemptId === attemptId) set({ saving: pendingSaves > 0 });
++        if (currentGeneration === generation) { pendingSaves--; set({ saving: pendingSaves > 0 }); }
+       }
+     });
+     saveQueue = task;
+@@ -67,23 +75,35 @@
+   };
+   return {
+     ...empty,
++    flushCurrent: saveCurrent,
+     loadAttempt: async attemptId => {
++      const currentGeneration = ++generation;
++      dirty = new Map(); pendingSaves = 0; saveQueue = Promise.resolve();
+       set({ ...empty, attemptId, loading: true });
+       try {
+         const { data } = await api.get(`/api/aptitude/attempts/${attemptId}`);
+-        if (get().attemptId !== attemptId) return;
++        if (currentGeneration !== generation) return;
+         const responses: Record<string, ResponseState> = {};
+         data.responses.forEach((r: ResponseState) => { responses[r.question] = { ...r, timeSpentSeconds: r.timeSpentSeconds || 0 }; });
+-        set({ deadline: new Date(data.deadline), questions: data.questions, responses,
++        const first = data.questions[0]?._id;
++        if (first && responses[first]?.status === 'not-visited') responses[first].status = 'not-answered';
++        const deadline = new Date(data.deadline);
++        if (data.serverTime) deadline.setTime(Date.now() + deadline.getTime() - new Date(data.serverTime).getTime());
++        set({ deadline, questions: data.questions, responses,
+           submitted: data.status === 'completed', loading: false });
+         enteredAt = Date.now();
+       } catch (error: any) {
+-        if (get().attemptId === attemptId) set({ loading: false, error: error?.response?.data?.message || 'Failed to load exam.' });
++        if (currentGeneration === generation) set({ loading: false, error: error?.response?.data?.message || error?.response?.data?.error || 'Failed to load exam.' });
+       }
+     },
+     goTo: async index => {
+-      if (get().submitting || get().submitted || !get().questions[index]) return;
+-      if (!await saveCurrent()) return;
++      if (get().navigating || get().submitting || get().submitted || !get().questions[index]) return;
++      const currentGeneration = generation;
++      set({ navigating: true });
++      const saved = await saveCurrent();
++      if (currentGeneration !== generation) return;
++      set({ navigating: false });
++      if (!saved || get().submitting || get().submitted) return;
+       const { questions, responses } = get();
+       const q = questions[index];
+       const r = responses[q._id];
+@@ -93,7 +113,7 @@
+     selectOption: option => {
+       const { questions, currentIndex, responses, submitting, submitted } = get();
+       const q = questions[currentIndex];
+-      if (!q || submitting || submitted) return;
++      if (!q || submitting || submitted || get().navigating) return;
+       const r = responses[q._id];
+       set({ responses: { ...responses, [q._id]: { ...r, selectedOption: option,
+         status: marked(r) ? 'answered-marked-for-review' : 'answered' } } });
+@@ -102,7 +122,7 @@
+     clearResponse: () => {
+       const { questions, currentIndex, responses, submitting, submitted } = get();
+       const q = questions[currentIndex];
+-      if (!q || submitting || submitted) return;
++      if (!q || submitting || submitted || get().navigating) return;
+       const r = responses[q._id];
+       set({ responses: { ...responses, [q._id]: { ...r, selectedOption: null, status: marked(r) ? 'marked-for-review' : 'not-answered' } } });
+       void saveCurrent();
+@@ -110,7 +130,7 @@
+     toggleMarkForReview: () => {
+       const { questions, currentIndex, responses, submitting, submitted } = get();
+       const q = questions[currentIndex];
+-      if (!q || submitting || submitted) return;
++      if (!q || submitting || submitted || get().navigating) return;
+       const r = responses[q._id];
+       const status = marked(r) ? (r.selectedOption ? 'answered' : 'not-answered') : (r.selectedOption ? 'answered-marked-for-review' : 'marked-for-review');
+       set({ responses: { ...responses, [q._id]: { ...r, status } } });
+@@ -124,20 +144,22 @@
+     submit: async (auto = false) => {
+       const { attemptId, submitted, submitting } = get();
+       if (!attemptId || submitted || submitting) return;
++      const currentGeneration = generation;
+       set({ submitting: true, error: null });
+       trackTime();
+       await saveQueue;
++      if (currentGeneration !== generation) return;
+       try {
+         await api.post(`/api/aptitude/attempts/${attemptId}/submit`, {
+-          autoSubmitted: auto, responses: Object.values(get().responses).map(payload),
++          autoSubmitted: auto, responses: Object.values(get().responses).filter(r => dirty.has(r.question)).map(payload),
+         });
+-        if (get().attemptId === attemptId) set({ submitted: true });
++        if (currentGeneration === generation) set({ submitted: true });
+       } catch (error: any) {
+-        if (get().attemptId === attemptId) set({ error: error?.response?.data?.message || 'Submission failed. Please retry.' });
++        if (currentGeneration === generation) set({ error: error?.response?.data?.message || error?.response?.data?.error || 'Submission failed. Please retry.' });
+       } finally {
+-        if (get().attemptId === attemptId) set({ submitting: false });
++        if (currentGeneration === generation) set({ submitting: false });
+       }
+     },
+-    reset: () => set({ ...empty }),
++    reset: () => { generation++; dirty = new Map(); pendingSaves = 0; saveQueue = Promise.resolve(); set({ ...empty }); },
+   };
+ });

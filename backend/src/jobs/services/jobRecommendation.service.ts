@@ -295,8 +295,8 @@ export function scoreJobForCandidate(job: RankableJob, ctx: RankingContext): {
 export async function buildRankingContext(userId: string, now = new Date()): Promise<RankingContext> {
   const [snapshot, resume, goals, prefs] = await Promise.all([
     getSkillProfileSnapshot(userId).catch(() => null),
-    ResumeVersion.findOne({ userId, isDefault: true }).catch(() => null)
-      ?? ResumeVersion.findOne({ userId }).sort({ updatedAt: -1 }).catch(() => null),
+    resolveResume(userId),
+
     // Active goals only — a PAUSED or ARCHIVED role must not pull postings into
     // the candidate's recommendations.
     // findAllByUser (an ARRAY), not findActiveByUser (ONE goal or null): this
@@ -337,6 +337,30 @@ export async function buildRankingContext(userId: string, now = new Date()): Pro
     preferredExperienceLevel: (prefs as any[])[0]?.experienceLevels?.[0] ?? null,
     now,
   };
+}
+
+/**
+ * The resume the candidate's ranking should read: the DEFAULT version when one
+ * is flagged, otherwise their most recently updated one.
+ *
+ * The two reads must be awaited in sequence. A Mongoose Query is thenable but
+ * always truthy, so the previous `findOne(...).catch() ?? findOne(...)` never
+ * evaluated the fallback — a candidate whose resume lacked `isDefault` was
+ * treated as having no resume at all, and the resume component of the ranking
+ * was silently skipped.
+ *
+ * `.sort()` is applied defensively because a stubbed/promise-shaped return (as
+ * used in tests) has no query builder attached.
+ */
+async function resolveResume(userId: string): Promise<any | null> {
+  const byDefault = await ResumeVersion.findOne({ userId, isDefault: true }).catch(() => null);
+  if (byDefault) return byDefault;
+
+  const fallback = ResumeVersion.findOne({ userId });
+  if (fallback && typeof (fallback as any).sort === 'function') {
+    return await (fallback as any).sort({ updatedAt: -1 }).catch(() => null);
+  }
+  return await Promise.resolve(fallback as any).catch(() => null);
 }
 
 /** Skill slugs already stored on a resume, resolved through the same dictionary. */

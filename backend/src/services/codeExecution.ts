@@ -119,6 +119,13 @@ class CodeExecutionService {
         const proc = spawn(command, args, spawnOpts);
         let stdout = '';
         let stderr = '';
+        // Forward stdin to the child process. Previously the local fallback
+        // always ran with an empty stdin, so programs that read input (the
+        // Debugging Round and any stdin-based debugging problem) received EOF.
+        try {
+          if (request.stdin) proc.stdin.write(request.stdin);
+          proc.stdin.end();
+        } catch { /* child may have exited already */ }
         const timer = setTimeout(() => {
           try { proc.kill(); } catch { /* ignore */ }
           resolve({ success: false, error: 'Local execution timeout', output: stdout.trim(), executionTime: Date.now() - start });

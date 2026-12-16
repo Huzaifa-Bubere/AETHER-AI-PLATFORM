@@ -28,6 +28,59 @@ import toast from 'react-hot-toast';
  * target roles. Filters are server-side; the page never filters client-side and
  * reorders results itself.
  */
+
+/**
+ * How often the list re-checks for newly ingested postings.
+ *
+ * This polls AETHER's own API over stored data — it never calls an external job
+ * provider, so it cannot spend a provider's rate-limit budget. New postings only
+ * arrive when the server's scheduler or an admin refresh ingests them, which is
+ * why one minute is frequent enough.
+ */
+const JOBS_AUTO_REFRESH_MS = 60_000;
+
+/**
+ * Persisted "already acknowledged" job ids, per account.
+ *
+ * Only opaque posting ids are stored — no job content and no personal data — so
+ * the new-jobs badge stays accurate after a reload instead of re-baselining
+ * everything on screen. The list is bounded: re-checking thousands of ids on
+ * every poll is wasted work and localStorage has a small quota, so the oldest
+ * ids are dropped first. At 20 postings a page, 1000 ids is roughly 50 pages of
+ * browsing history.
+ */
+const SEEN_JOBS_STORAGE_PREFIX = 'aether.jobs.seen.v1';
+const MAX_PERSISTED_SEEN_IDS = 1000;
+
+function seenJobsStorageKey(userId: string | null): string {
+  return `${SEEN_JOBS_STORAGE_PREFIX}:${userId ?? 'anonymous'}`;
+}
+
+/** Null means this browser has no record yet for the account (a first visit). */
+function readSeenJobIds(userId: string | null): string[] | null {
+  try {
+    const raw = window.localStorage.getItem(seenJobsStorageKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ids?: unknown };
+    if (!Array.isArray(parsed?.ids)) return null;
+    return parsed.ids.filter((id): id is string => typeof id === 'string');
+  } catch {
+    // Corrupt entry or storage unavailable (private mode): behave like a new visit.
+    return null;
+  }
+}
+
+function writeSeenJobIds(userId: string | null, ids: Set<string>): void {
+  try {
+    const bounded = [...ids].slice(-MAX_PERSISTED_SEEN_IDS);
+    window.localStorage.setItem(
+      seenJobsStorageKey(userId),
+      JSON.stringify({ ids: bounded, savedAt: new Date().toISOString() }),
+    );
+  } catch {
+    // Quota exceeded or storage blocked — the in-memory set still works for this session.
+  }
+}
 export function JobsPage() {
   const navigate = useNavigate();
   // Filters live in the URL so refresh, back/forward and shared links all work.
@@ -58,6 +111,39 @@ export function JobsPage() {
   // Real count of jobs newer than the candidate's previous visit. Null means
   // there is no honest baseline yet, so NO badge is shown (spec §F1).
   const [newJobs, setNewJobs] = useState<number | null>(null);
+  // True while a BACKGROUND refresh is running. Distinct from `loading` so a
+  // poll never replaces the list with a skeleton.
+  const [refreshing, setRefreshing] = useState(false);
+  /** Identifies the newest request; responses from older ones are discarded. */
+  const requestSeq = useRef(0);
+  const inFlight = useRef(0);
+  // Zoomed-out scope for the persistence key: ids are per ACCOUNT, so one
+  // candidate's history can never mark another's postings as read.
+  const currentUserId = useAuthStore.getState().user?.id ?? null;
+
+  // Read the stored set ONCE per mount, so a reload resumes where it left off.
+  // `existed` distinguishes "first ever visit" from "returning visit with an
+  // empty set", which is what keeps a new candidate from seeing a fake badge.
+  const [storedSeen] = useState(() => {
+    const ids = readSeenJobIds(currentUserId);
+    return { ids: new Set(ids ?? []), existed: ids !== null };
+  });
+  /** Postings this candidate has already acknowledged as seen. */
+  const seenIdsRef = useRef<Set<string>>(storedSeen.ids);
+  const seenExistedRef = useRef(storedSeen.existed);
+  /** Postings that arrived and are still unacknowledged. */
+  const freshIdsRef = useRef<Set<string>>(new Set());
+  const [freshCount, setFreshCount] = useState(0);
+  /** False until the FIRST request of this mount has completed. */
+  const initialLoadDoneRef = useRef(false);
+
+  const persistSeenJobs = useCallback(() => {
+    writeSeenJobIds(currentUserId, seenIdsRef.current);
+  }, [currentUserId]);
+
+  // Set once the candidate chooses a location scope themselves, so the
+  // default correction below never overrules an explicit choice.
+  const scopeTouched = useRef(false);
 
   // Track whether the role filter came from the user/URL so the primary-role
   // default never fights an explicit choice.
@@ -102,9 +188,24 @@ export function JobsPage() {
     setSearchParams(next, { replace: true });
   }, [role, q, location, country, workMode, jobType, experience, postedWithinDays, page, setSearchParams]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  /**
+   * Fetch the current page of postings.
+   *
+   * `silent` is the auto-refresh path: it keeps the existing cards on screen
+   * while it runs and does not raise a transient error banner, so a momentary
+   * network blip never replaces a usable list with an error.
+   */
+  const load = useCallback(async (options: { silent?: boolean } = {}) => {
+    const silent = options.silent === true;
+    // A poll never stacks on top of a request already running; a filter change
+    // always goes through, and its response supersedes any in-flight poll.
+    if (silent && inFlight.current > 0) return;
+    const seq = ++requestSeq.current;
+    inFlight.current += 1;
+
+    if (silent) setRefreshing(true);
+    else { setLoading(true); setError(null); }
+
     try {
       const response = await fetchJobs({
         role: role || undefined,
@@ -117,17 +218,90 @@ export function JobsPage() {
         postedWithinDays: postedWithinDays ? Number(postedWithinDays) : undefined,
         page,
       });
-      setData(response);
+      // Discard a response that a newer request has already superseded, so a
+      // slow poll can never overwrite results for a filter just applied.
+      if (seq === requestSeq.current) {
+        const ids = response.jobs.map(job => job.id);
+        const unseen = ids.filter(
+          id => !seenIdsRef.current.has(id) && !freshIdsRef.current.has(id),
+        );
+        const isFirstRequest = !initialLoadDoneRef.current;
+        initialLoadDoneRef.current = true;
+
+        if (!seenExistedRef.current) {
+          // First ever visit for this account in this browser: what is on screen
+          // is the baseline, not "new", so no badge is shown.
+          for (const id of ids) seenIdsRef.current.add(id);
+          seenExistedRef.current = true;
+          persistSeenJobs();
+        } else if (isFirstRequest || silent) {
+          // Returning visit: postings absent from the persisted set are unseen,
+          // whether the page was just reopened (first request) or the postings
+          // arrived through auto-refresh.
+          for (const id of unseen) freshIdsRef.current.add(id);
+          if (unseen.length > 0) setFreshCount(freshIdsRef.current.size);
+        } else {
+          // Paging or a filter change shows a DIFFERENT slice of the same store.
+          // Those postings are on screen now, so record them as seen rather than
+          // reporting the user's own navigation as "new jobs arrived".
+          for (const id of ids) seenIdsRef.current.add(id);
+          persistSeenJobs();
+        }
+        setData(response);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load jobs.');
+      if (seq === requestSeq.current && !silent) {
+        setError(err instanceof Error ? err.message : 'Could not load jobs.');
+      }
     } finally {
-      setLoading(false);
+      inFlight.current = Math.max(0, inFlight.current - 1);
+      if (silent) setRefreshing(false);
+      else setLoading(false);
     }
   }, [role, q, location, country, workMode, jobType, experience, postedWithinDays, page]);
+
+  /** Clear the unseen-jobs badge and remember it across reloads. */
+  const acknowledgeFreshJobs = useCallback(() => {
+    for (const id of freshIdsRef.current) seenIdsRef.current.add(id);
+    freshIdsRef.current.clear();
+    persistSeenJobs();
+    setFreshCount(0);
+  }, [persistSeenJobs]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Auto-refresh: poll the stored postings so newly ingested jobs appear without
+  // a manual reload. Paused while the tab is hidden (no wasted requests) and
+  // caught up immediately when the candidate returns to it. The interval resets
+  // whenever the filters change, because `load` is rebuilt for the new query.
+  useEffect(() => {
+    const poll = () => {
+      if (document.visibilityState === 'hidden') return;
+      void load({ silent: true });
+    };
+    const timer = window.setInterval(poll, JOBS_AUTO_REFRESH_MS);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void load({ silent: true });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [load]);
+
+  // India is the default scope, but when NO configured provider can return
+  // country-specific postings that default can only ever produce an empty page.
+  // In that case fall back to "All locations" once — the filters, ranking and
+  // resume matching still apply, and the selector shows the scope in use.
+  useEffect(() => {
+    if (scopeTouched.current || !data || country !== 'in') return;
+    if ((data.locationScope.countryAwareProviders?.length ?? 0) > 0) return;
+    if (data.jobs.length > 0) return;
+    setCountry('all');
+  }, [data, country]);
 
   // Saved state comes from the SERVER, not local component state, so a job
   // saved in a previous session still shows as saved after refresh (spec §11).
@@ -202,6 +376,15 @@ export function JobsPage() {
           {data?.freshness.lastFetchedRelative
             ? `Updated ${data.freshness.lastFetchedRelative} · ${data.freshness.totalActive} active postings`
             : 'Current job postings from configured providers.'}
+          {country === 'all' && data && (data.locationScope.countryAwareProviders?.length ?? 0) === 0
+            ? ' · No India-specific job source is configured yet, so all locations are shown.'
+            : ''}
+          {refreshing && (
+            <span className="ml-2 inline-flex items-center gap-1 text-xs text-primary">
+              <RefreshCw className="h-3 w-3 animate-spin" />
+              Checking for new jobs…
+            </span>
+          )}
         </p>
       </header>
 
@@ -209,6 +392,28 @@ export function JobsPage() {
       {newJobs != null && newJobs > 0 && (
         <div className="rounded-lg border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-foreground">
           {newJobs} new job{newJobs === 1 ? '' : 's'} matching this search since your last visit.
+        </div>
+      )}
+
+      {/*
+        Postings this candidate has not acknowledged yet, whether they arrived
+        during this visit or while the page was closed. The list has already
+        been updated in place, so this is an attention marker rather than a
+        hidden reveal; acknowledging it only clears the count.
+      */}
+      {freshCount > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/10 px-4 py-3 text-sm text-foreground"
+        >
+          <span className="inline-flex items-center gap-2">
+            <RefreshCw className="h-4 w-4 text-primary" />
+            {freshCount} new job{freshCount === 1 ? '' : 's'} you haven't seen yet.
+          </span>
+          <Button variant="ghost" size="sm" onClick={acknowledgeFreshJobs}>
+            Mark as seen
+          </Button>
         </div>
       )}
 
@@ -248,7 +453,7 @@ export function JobsPage() {
             <select
               className={`${inputClass} w-full`}
               value={country}
-              onChange={e => { setCountry(e.target.value); setPage(1); }}
+              onChange={e => { scopeTouched.current = true; setCountry(e.target.value); setPage(1); }}
             >
               <option value="in">India</option>
               <option value="all">All locations</option>

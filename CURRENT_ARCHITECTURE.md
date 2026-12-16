@@ -68,3 +68,14 @@ All frontend HTTP clients share `http.ts` authentication but have inconsistent b
 ## Verification limits
 
 Compilation proves type consistency, not feature correctness. The acceptance ledger is in `REFACTOR_PLAN.md`. Browser, MongoDB, provider, execution and media-device checks must each be recorded with their actual outcomes. No feature is marked fully repaired solely because a server starts.
+
+
+## Continuation verification ? 2026-09-16
+
+Continued branch `ather-rag-refactor` from `c1742ab`; no reset, commit, push or environment-file edits. The audit table above describes the earlier baseline. See `CONTINUATION_VERIFICATION.md` for current verification and outstanding work.
+
+- RAG is mounted at `/api/admin/rag` and is admin-only; there is intentionally no unprotected `/api/rag` alias. `/admin/knowledge` is a lazy-loaded `AdminRoute` and is linked by the shared admin navigation.
+- Live MongoDB/Gemini verification passed the complete imported-source ? stored embeddings ? retrieval ? validated three-level questions ? candidate snapshots ? graded results/history/analytics path using exact vector retrieval.
+- Ingestion now claims its owner token before HTTP 202; stale workers cannot replace a newer revision. Cached questions require active source/chunk revisions; existing attempt snapshots remain readable when a source is disabled.
+- Initial ordinary interview generation now uses the shared provider, validates mode-specific output, and fails explicitly instead of returning Behavioral questions for Technical or repeating Two Sum. Legacy response-analysis/adaptive fallbacks still require work.
+- Python optional dependencies load per service; startup and health do not import ML models. Real Node-to-Python DOCX parsing, authentication and optional-service failure isolation passed. Full audio/video metric mapping remains unfinished.

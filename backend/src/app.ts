@@ -42,6 +42,7 @@ import groupDiscussionRoutes from './groupDiscussion/routes/groupDiscussion.rout
 import systemDesignRoutes from './systemDesign/routes/systemDesign.routes';
 import systemDesignAdminRoutes from './systemDesign/routes/systemDesign.admin.routes';
 import featureDeploymentRoutes from './featureDeployment/routes/featureDeployment.routes';
+import featureDeploymentPreviewRoutes from './featureDeployment/routes/preview.routes';
 import featureDeploymentAdminRoutes from './featureDeployment/routes/featureDeployment.admin.routes';
 
 // Import middleware
@@ -231,6 +232,7 @@ export function createApp(): Application {
   // AETHER Coding module (candidate + admin)
   app.use('/api/debugging', authenticateToken, requireCandidate, debuggingRoutes);
   app.use('/api/admin/debugging', apiLimiter, authenticateToken, requireAdmin, debuggingAdminRoutes);
+  app.use('/api/feature-deployment/preview', featureDeploymentPreviewRoutes);
   app.use('/api/feature-deployment', authenticateToken, requireCandidate, featureDeploymentRoutes);
   app.use('/api/admin/feature-deployment', apiLimiter, authenticateToken, requireAdmin, featureDeploymentAdminRoutes);
   app.use('/api/coding', apiLimiter, authenticateToken, requireCandidate, codingRoutes);

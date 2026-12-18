@@ -10,7 +10,9 @@ import {
   getAttempt,
   getResult,
   getHistory,
+  getPreviewAttemptLogs,
   previewAttempt,
+  resetAttemptWorkspace,
   runAttemptCommand,
   saveAttempt,
   startAttempt,
@@ -57,16 +59,16 @@ router.get('/attempts/:attemptId/files', asyncHandler(async (req: any, res) => {
   res.json({ success: true, data: { files } });
 }));
 
-router.get('/attempts/:attemptId/files/*', asyncHandler(async (req: any, res) => {
+router.get('/attempts/:attemptId/files/*filePath', asyncHandler(async (req: any, res) => {
   const attemptData = await getAttempt(req.user.userId, String(req.params.attemptId));
-  const filePath = String(req.params[0] || '');
+  const filePath = String(req.params.filePath || req.params[0] || '');
   const content = await workspace.readWorkspaceFile(attemptData.attempt.workspaceId, filePath);
   res.json({ success: true, data: { path: filePath, content } });
 }));
 
-router.put('/attempts/:attemptId/files/*', asyncHandler(async (req: any, res) => {
+router.put('/attempts/:attemptId/files/*filePath', asyncHandler(async (req: any, res) => {
   const attemptData = await getAttempt(req.user.userId, String(req.params.attemptId));
-  const filePath = String(req.params[0] || '');
+  const filePath = String(req.params.filePath || req.params[0] || '');
   await workspace.writeWorkspaceFile(attemptData.attempt.workspaceId, filePath, String(req.body?.content ?? ''));
   res.json({ success: true, data: { path: filePath } });
 }));
@@ -77,9 +79,26 @@ router.post('/attempts/:attemptId/files', asyncHandler(async (req: any, res) => 
   res.status(201).json({ success: true, data: { path: req.body?.path } });
 }));
 
-router.delete('/attempts/:attemptId/files/*', asyncHandler(async (req: any, res) => {
+router.post('/attempts/:attemptId/files/rename', asyncHandler(async (req: any, res) => {
   const attemptData = await getAttempt(req.user.userId, String(req.params.attemptId));
-  const filePath = String(req.params[0] || '');
+  await workspace.renameWorkspaceFile(attemptData.attempt.workspaceId, String(req.body?.fromPath || ''), String(req.body?.toPath || ''));
+  res.json({ success: true, data: { fromPath: req.body?.fromPath, toPath: req.body?.toPath } });
+}));
+
+router.post('/attempts/:attemptId/folders', asyncHandler(async (req: any, res) => {
+  const attemptData = await getAttempt(req.user.userId, String(req.params.attemptId));
+  await workspace.createWorkspaceFolder(attemptData.attempt.workspaceId, String(req.body?.path || ''));
+  res.status(201).json({ success: true, data: { path: req.body?.path } });
+}));
+
+router.post('/attempts/:attemptId/reset', asyncHandler(async (req: any, res) => {
+  const data = await resetAttemptWorkspace(req.user.userId, String(req.params.attemptId));
+  res.json({ success: true, data });
+}));
+
+router.delete('/attempts/:attemptId/files/*filePath', asyncHandler(async (req: any, res) => {
+  const attemptData = await getAttempt(req.user.userId, String(req.params.attemptId));
+  const filePath = String(req.params.filePath || req.params[0] || '');
   await workspace.deleteWorkspaceFile(attemptData.attempt.workspaceId, filePath);
   res.json({ success: true, data: { deleted: true } });
 }));
@@ -106,6 +125,11 @@ router.post('/attempts/:attemptId/preview/start', evaluationLimiter, asyncHandle
 
 router.post('/attempts/:attemptId/preview/stop', asyncHandler(async (req: any, res) => {
   const data = await previewAttempt(req.user.userId, String(req.params.attemptId), 'stop');
+  res.json({ success: true, data });
+}));
+
+router.get('/attempts/:attemptId/preview/logs', asyncHandler(async (req: any, res) => {
+  const data = await getPreviewAttemptLogs(req.user.userId, String(req.params.attemptId));
   res.json({ success: true, data });
 }));
 

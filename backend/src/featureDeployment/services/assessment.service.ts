@@ -75,6 +75,17 @@ function normalizeAssessmentPayload(payload: any, userId: string, existing?: any
   };
 }
 
+/** Remove hidden test material before sending an assessment to a candidate. */
+export function sanitizeAssessmentForCandidate(assessment: any): any {
+  if (!assessment) return assessment;
+  const clone = JSON.parse(JSON.stringify(assessment));
+  if (clone.testConfig) {
+    delete clone.testConfig.hiddenTests;
+    delete clone.testConfig.hiddenTestCommand;
+  }
+  return clone;
+}
+
 export async function createAssessment(payload: any, userId: string): Promise<any> {
   const template = await FeatureDeploymentProjectTemplate.findById(String(payload?.templateId || '')).lean();
   if (!template) throw createHttpError(400, 'templateId references a missing template');
@@ -128,14 +139,22 @@ export async function duplicateAssessment(id: string, userId: string): Promise<a
   return doc.toObject();
 }
 
-export async function publishAssessment(id: string, userId: string): Promise<any> {
+export async function publishAssessment(id: string, userId: string, override = false): Promise<any> {
   const existing = await FeatureDeploymentAssessment.findById(id);
   if (!existing) throw createHttpError(404, 'Assessment not found');
   const template = await FeatureDeploymentProjectTemplate.findById(existing.templateId).lean();
   if (!template || template.status !== 'PUBLISHED') throw createHttpError(400, 'Template must be published before assessment');
   if (!existing.requirements || existing.requirements.length === 0) throw createHttpError(400, 'At least one requirement is required');
+  const criteriaTotal = (existing.evaluationConfig?.criteria || []).reduce((sum: number, c: any) => sum + Number(c?.maxMarks || 0), 0);
+  if (criteriaTotal !== Number(existing.maxMarks)) throw createHttpError(400, 'Evaluation criteria total must equal maxMarks');
+  if (!template.baselineTestResults?.valid && !override) {
+    throw createHttpError(400, 'Starter project baseline checks must pass before publishing');
+  }
   existing.status = 'PUBLISHED';
   existing.updatedBy = userId;
+  if (override && !template.baselineTestResults?.valid) {
+    existing.evaluationConfig = { ...(existing.evaluationConfig || {}), publishOverride: { at: new Date().toISOString(), by: userId } };
+  }
   await existing.save();
   return existing.toObject();
 }
@@ -170,12 +189,14 @@ export async function listUserAssessments(userId: string, filters: any = {}): Pr
   if (filters?.technology) q.technologyStack = filters.technology;
   if (filters?.search) q.title = { $regex: String(filters.search), $options: 'i' };
   const assessments = await FeatureDeploymentAssessment.find(q).sort({ updatedAt: -1 }).lean();
-  return assessments;
+  return assessments.map(sanitizeAssessmentForCandidate);
 }
 
 export async function getUserAssessment(userId: string, id: string): Promise<any> {
   const assessment = await FeatureDeploymentAssessment.findById(id).lean();
   if (!assessment || assessment.status !== 'PUBLISHED') throw createHttpError(404, 'Assessment not found');
+  if (assessment.availableFrom && new Date(assessment.availableFrom) > new Date()) throw createHttpError(403, 'Assessment is not available yet');
+  if (assessment.availableUntil && new Date(assessment.availableUntil) < new Date()) throw createHttpError(403, 'Assessment is no longer available');
   const template = await FeatureDeploymentProjectTemplate.findById(assessment.templateId).lean();
-  return { assessment, template };
+  return { assessment: sanitizeAssessmentForCandidate(assessment), template };
 }

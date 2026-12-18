@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { asyncHandler } from '../../middleware/errorHandler';
 import logger from '../../utils/logger';
 import * as assessmentService from '../services/assessment.service';
@@ -7,6 +8,7 @@ import * as attemptService from '../services/attempt.service';
 import { seedFeatureDeployment } from '../services/seed.service';
 
 const router = Router();
+const archiveUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
 
 // assessments
 router.get('/assessments', asyncHandler(async (req, res) => {
@@ -39,7 +41,7 @@ router.delete('/assessments/:assessmentId', asyncHandler(async (req: any, res) =
 }));
 
 router.post('/assessments/:assessmentId/publish', asyncHandler(async (req: any, res) => {
-  const data = await assessmentService.publishAssessment(String(req.params.assessmentId), req.user.userId);
+  const data = await assessmentService.publishAssessment(String(req.params.assessmentId), req.user.userId, req.body?.override === true);
   res.json({ success: true, data });
 }));
 
@@ -92,6 +94,37 @@ router.post('/templates', asyncHandler(async (req: any, res) => {
   res.status(201).json({ success: true, data });
 }));
 
+router.post('/templates/upload', (req: any, res, next) => {
+  archiveUpload.single('archive')(req, res, (err: any) => {
+    if (err) {
+      res.status(400).json({ success: false, error: err?.message || 'Archive upload failed' });
+      return;
+    }
+    next();
+  });
+}, asyncHandler(async (req: any, res) => {
+  const field = (name: string) => (typeof req.body?.[name] === 'string' ? req.body[name] : undefined);
+  const payload = {
+    name: field('name'),
+    description: field('description'),
+    technologyStack: field('technologyStack'),
+    runtime: field('runtime'),
+    buildCommand: field('buildCommand'),
+    testCommand: field('testCommand'),
+    previewCommand: field('previewCommand'),
+    startCommand: field('startCommand'),
+    allowedCommands: field('allowedCommands'),
+  };
+  if (!payload.name) throw Object.assign(new Error('name is required'), { statusCode: 400 });
+  const data = await projectTemplateService.createTemplateFromArchiveAdmin(payload, req.file?.buffer, req.user.userId);
+  res.status(201).json({ success: true, data });
+}));
+
+router.post('/templates/import-git', asyncHandler(async (req: any, res) => {
+  const data = await projectTemplateService.importTemplateFromGitAdmin(req.body, req.user.userId);
+  res.status(201).json({ success: true, data });
+}));
+
 router.get('/templates/:templateId', asyncHandler(async (req, res) => {
   const data = await projectTemplateService.getTemplateAdmin(String(req.params.templateId));
   res.json({ success: true, data });
@@ -109,6 +142,11 @@ router.delete('/templates/:templateId', asyncHandler(async (req: any, res) => {
 
 router.post('/templates/:templateId/validate', asyncHandler(async (req, res) => {
   const data = await projectTemplateService.validateTemplateAdmin(String(req.params.templateId));
+  res.json({ success: true, data });
+}));
+
+router.post('/templates/:templateId/publish', asyncHandler(async (req: any, res) => {
+  const data = await projectTemplateService.publishTemplateAdmin(String(req.params.templateId), req.body?.override === true);
   res.json({ success: true, data });
 }));
 

@@ -24,6 +24,7 @@
     "seed:system-design": "ts-node src/scripts/seedSystemDesign.ts",
     "seed:debugging": "ts-node src/scripts/seedDebugging.ts",
     "seed:feature-deployment": "ts-node src/scripts/seedFeatureDeployment.ts",
+    "seed:database-round": "ts-node src/scripts/seedDatabaseRound.ts",
     "jobs:smoke": "npm run build && node scripts/jobsProviderSmoke.js"
   },
   "dependencies": {

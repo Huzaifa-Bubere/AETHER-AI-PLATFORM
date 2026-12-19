@@ -89,6 +89,11 @@ const FeatureDeploymentDashboardPage = lazy(() => import('./features/feature-dep
 const FeatureDeploymentWorkspacePage = lazy(() => import('./features/feature-deployment/pages/FeatureDeploymentWorkspacePage').then(m => ({ default: m.FeatureDeploymentWorkspacePage })));
 const FeatureDeploymentResultPage = lazy(() => import('./features/feature-deployment/pages/FeatureDeploymentResultPage').then(m => ({ default: m.FeatureDeploymentResultPage })));
 const AdminFeatureDeploymentPage = lazy(() => import('./features/feature-deployment/pages/AdminFeatureDeploymentPage').then(m => ({ default: m.AdminFeatureDeploymentPage })));
+// AETHER Database Round
+const DatabaseDashboardPage = lazy(() => import('./features/database-round/pages/DatabaseDashboardPage').then(m => ({ default: m.DatabaseDashboardPage })));
+const DatabaseWorkspacePage = lazy(() => import('./features/database-round/pages/DatabaseWorkspacePage').then(m => ({ default: m.DatabaseWorkspacePage })));
+const DatabaseResultPage = lazy(() => import('./features/database-round/pages/DatabaseResultPage').then(m => ({ default: m.DatabaseResultPage })));
+const AdminDatabasePage = lazy(() => import('./features/database-round/pages/AdminDatabasePage').then(m => ({ default: m.AdminDatabasePage })));
 const AptitudeQuestionManager = lazy(() => import('../pages/admin/aptitude/QuestionManager'));
 const AptitudeTestManager = lazy(() => import('../pages/admin/aptitude/TestManager'));
 const AptitudeStudentManager = lazy(() => import('../pages/admin/aptitude/StudentManager'));
@@ -344,6 +349,10 @@ function AppContent() {
         <Route path="/feature-deployment" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><FeatureDeploymentDashboardPage /></Suspense></ProtectedRoute>} />
         <Route path="/feature-deployment/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><FeatureDeploymentResultPage /></Suspense></ProtectedRoute>} />
         <Route path="/feature-deployment/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><FeatureDeploymentWorkspacePage /></Suspense></ProtectedRoute>} />
+        {/* AETHER Database Round */}
+        <Route path="/database-round" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DatabaseDashboardPage /></Suspense></ProtectedRoute>} />
+        <Route path="/database-round/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DatabaseResultPage /></Suspense></ProtectedRoute>} />
+        <Route path="/database-round/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DatabaseWorkspacePage /></Suspense></ProtectedRoute>} />
         {/* AETHER Coding module */}
         <Route path="/coding" element={
           <ProtectedRoute>
@@ -574,6 +583,13 @@ function AppContent() {
           <AdminRoute>
             <Suspense fallback={<PageLoader />}>
               <AdminFeatureDeploymentPage />
+            </Suspense>
+          </AdminRoute>
+        } />
+        <Route path="/admin/database-round" element={
+          <AdminRoute>
+            <Suspense fallback={<PageLoader />}>
+              <AdminDatabasePage />
             </Suspense>
           </AdminRoute>
         } />

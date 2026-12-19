@@ -44,6 +44,8 @@ import systemDesignAdminRoutes from './systemDesign/routes/systemDesign.admin.ro
 import featureDeploymentRoutes from './featureDeployment/routes/featureDeployment.routes';
 import featureDeploymentPreviewRoutes from './featureDeployment/routes/preview.routes';
 import featureDeploymentAdminRoutes from './featureDeployment/routes/featureDeployment.admin.routes';
+import databaseRoundRoutes from './databaseRound/routes/database.routes';
+import databaseRoundAdminRoutes from './databaseRound/routes/database.admin.routes';
 
 // Import middleware
 import { errorHandler } from './middleware/errorHandler';
@@ -235,6 +237,9 @@ export function createApp(): Application {
   app.use('/api/feature-deployment/preview', featureDeploymentPreviewRoutes);
   app.use('/api/feature-deployment', authenticateToken, requireCandidate, featureDeploymentRoutes);
   app.use('/api/admin/feature-deployment', apiLimiter, authenticateToken, requireAdmin, featureDeploymentAdminRoutes);
+  // AETHER Database Round (candidate + admin). Candidate router has its own assessment limiter.
+  app.use('/api/database', authenticateToken, requireCandidate, databaseRoundRoutes);
+  app.use('/api/admin/database', apiLimiter, authenticateToken, requireAdmin, databaseRoundAdminRoutes);
   app.use('/api/coding', apiLimiter, authenticateToken, requireCandidate, codingRoutes);
   app.use('/api/admin/coding', apiLimiter, authenticateToken, requireAdmin, codingAdminRoutes);
 

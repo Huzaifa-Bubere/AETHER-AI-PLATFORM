@@ -168,6 +168,17 @@ export function DashboardPage() {
       {/* ── Group Discussion detail card ─────────────────────────────────── */}
       {summary.gd && <GroupDiscussionCard gd={summary.gd} />}
 
+      {/* ── Database Round entry point ───────────────────────────────────── */}
+      <section className="rounded-xl border border-border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-bold uppercase tracking-widest text-foreground">Database Round</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Practice SQL queries, query optimization, indexing, database design, ER modeling, and normalization in isolated databases.</p>
+          </div>
+          <a href="/database-round" className="shrink-0 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">Open Database Round</a>
+        </div>
+      </section>
+
       {/* ── Streak ──────────────────────────────────────────────────────── */}
       <StreakSummaryTile streak={summary.streak} />
 

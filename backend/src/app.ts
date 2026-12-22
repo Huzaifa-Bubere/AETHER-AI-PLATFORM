@@ -46,6 +46,8 @@ import featureDeploymentPreviewRoutes from './featureDeployment/routes/preview.r
 import featureDeploymentAdminRoutes from './featureDeployment/routes/featureDeployment.admin.routes';
 import databaseRoundRoutes from './databaseRound/routes/database.routes';
 import databaseRoundAdminRoutes from './databaseRound/routes/database.admin.routes';
+import aiCodingRoutes from './aiCoding/routes/aiCoding.routes';
+import aiCodingAdminRoutes from './aiCoding/routes/aiCoding.admin.routes';
 
 // Import middleware
 import { errorHandler } from './middleware/errorHandler';
@@ -240,6 +242,11 @@ export function createApp(): Application {
   // AETHER Database Round (candidate + admin). Candidate router has its own assessment limiter.
   app.use('/api/database', authenticateToken, requireCandidate, databaseRoundRoutes);
   app.use('/api/admin/database', apiLimiter, authenticateToken, requireAdmin, databaseRoundAdminRoutes);
+  // AETHER AI Coding Round (two-stage project repair + feature implementation).
+  // The preview proxy is token-scoped and reuses the shared isolated workspace preview registry.
+  app.use('/api/ai-coding/preview', featureDeploymentPreviewRoutes);
+  app.use('/api/ai-coding', authenticateToken, requireCandidate, aiCodingRoutes);
+  app.use('/api/admin/ai-coding', apiLimiter, authenticateToken, requireAdmin, aiCodingAdminRoutes);
   app.use('/api/coding', apiLimiter, authenticateToken, requireCandidate, codingRoutes);
   app.use('/api/admin/coding', apiLimiter, authenticateToken, requireAdmin, codingAdminRoutes);
 

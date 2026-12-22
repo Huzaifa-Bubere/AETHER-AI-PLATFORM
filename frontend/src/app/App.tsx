@@ -94,6 +94,11 @@ const DatabaseDashboardPage = lazy(() => import('./features/database-round/pages
 const DatabaseWorkspacePage = lazy(() => import('./features/database-round/pages/DatabaseWorkspacePage').then(m => ({ default: m.DatabaseWorkspacePage })));
 const DatabaseResultPage = lazy(() => import('./features/database-round/pages/DatabaseResultPage').then(m => ({ default: m.DatabaseResultPage })));
 const AdminDatabasePage = lazy(() => import('./features/database-round/pages/AdminDatabasePage').then(m => ({ default: m.AdminDatabasePage })));
+// AETHER AI Coding Round
+const AiCodingDashboardPage = lazy(() => import('./features/ai-coding/pages/AiCodingDashboardPage').then(m => ({ default: m.AiCodingDashboardPage })));
+const AiCodingWorkspacePage = lazy(() => import('./features/ai-coding/pages/AiCodingWorkspacePage').then(m => ({ default: m.AiCodingWorkspacePage })));
+const AiCodingResultPage = lazy(() => import('./features/ai-coding/pages/AiCodingResultPage').then(m => ({ default: m.AiCodingResultPage })));
+const AdminAiCodingPage = lazy(() => import('./features/ai-coding/pages/AdminAiCodingPage').then(m => ({ default: m.AdminAiCodingPage })));
 const AptitudeQuestionManager = lazy(() => import('../pages/admin/aptitude/QuestionManager'));
 const AptitudeTestManager = lazy(() => import('../pages/admin/aptitude/TestManager'));
 const AptitudeStudentManager = lazy(() => import('../pages/admin/aptitude/StudentManager'));
@@ -353,6 +358,10 @@ function AppContent() {
         <Route path="/database-round" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DatabaseDashboardPage /></Suspense></ProtectedRoute>} />
         <Route path="/database-round/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DatabaseResultPage /></Suspense></ProtectedRoute>} />
         <Route path="/database-round/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DatabaseWorkspacePage /></Suspense></ProtectedRoute>} />
+        {/* AETHER AI Coding Round */}
+        <Route path="/ai-coding" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><AiCodingDashboardPage /></Suspense></ProtectedRoute>} />
+        <Route path="/ai-coding/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><AiCodingResultPage /></Suspense></ProtectedRoute>} />
+        <Route path="/ai-coding/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><AiCodingWorkspacePage /></Suspense></ProtectedRoute>} />
         {/* AETHER Coding module */}
         <Route path="/coding" element={
           <ProtectedRoute>
@@ -590,6 +599,13 @@ function AppContent() {
           <AdminRoute>
             <Suspense fallback={<PageLoader />}>
               <AdminDatabasePage />
+            </Suspense>
+          </AdminRoute>
+        } />
+        <Route path="/admin/ai-coding" element={
+          <AdminRoute>
+            <Suspense fallback={<PageLoader />}>
+              <AdminAiCodingPage />
             </Suspense>
           </AdminRoute>
         } />

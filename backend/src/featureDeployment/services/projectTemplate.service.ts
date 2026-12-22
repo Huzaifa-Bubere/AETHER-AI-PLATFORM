@@ -144,7 +144,7 @@ function gitExecutable(): string {
   return 'git';
 }
 
-function runGit(args: string[], cwd: string, timeoutMs = 90000): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
+export function runGit(args: string[], cwd: string, timeoutMs = 90000): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const env: NodeJS.ProcessEnv = {};
     for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'ComSpec', 'PATHEXT']) {

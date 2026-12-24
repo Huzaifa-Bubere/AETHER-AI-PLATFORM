@@ -79,6 +79,18 @@ export interface ICourse extends Document {
   roadmapNodeId?: string;
   difficulty: CourseDifficulty;
   estimatedHours: number;
+  /** Catalogue category (e.g. "Database Management Systems", "DevOps") */
+  category: string;
+  /** Subject topics covered by this catalogue course (LearningTopic slugs). */
+  topicSlugs: string[];
+  /** Human-readable skills covered, shown on the course overview. */
+  skillsCovered: string[];
+  /** What the student can do after finishing the course. */
+  learningObjectives: string[];
+  /** True for subject-catalogue courses (vs. role-roadmap courses). */
+  isCatalogue: boolean;
+  /** Admin can deactivate a catalogue course without deleting progress. */
+  isActive: boolean;
   prerequisites: string[]; // course slugs
   modules: ICourseModule[];
   status: CourseStatus;
@@ -96,6 +108,12 @@ const courseSchema = new Schema<ICourse>(
     roadmapNodeId: { type: String, default: undefined },
     difficulty: { type: String, enum: ['beginner', 'intermediate', 'advanced'], required: true },
     estimatedHours: { type: Number, required: true, min: 0.5, max: 200 },
+    category: { type: String, default: '', trim: true, index: true },
+    topicSlugs: { type: [String], default: [], index: true },
+    skillsCovered: { type: [String], default: [] },
+    learningObjectives: { type: [String], default: [] },
+    isCatalogue: { type: Boolean, default: false, index: true },
+    isActive: { type: Boolean, default: true, index: true },
     prerequisites: { type: [String], default: [] },
     modules: { type: Schema.Types.Mixed, default: [] },
     status: { type: String, enum: ['draft', 'published', 'archived'], default: 'published', index: true },

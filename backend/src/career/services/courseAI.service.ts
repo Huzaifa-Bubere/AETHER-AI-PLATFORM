@@ -65,7 +65,7 @@ export async function explainLessonConcept(params: ExplainParams): Promise<ITuto
     if (!key_) return fallback;
 
     const model = new GoogleGenerativeAI(key_).getGenerativeModel({
-      model: process.env.GEMINI_MODEL || 'gemini-3.6-flash',
+      model: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
     });
 
     const grounding = params.lesson

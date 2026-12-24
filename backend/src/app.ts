@@ -48,6 +48,10 @@ import databaseRoundRoutes from './databaseRound/routes/database.routes';
 import databaseRoundAdminRoutes from './databaseRound/routes/database.admin.routes';
 import aiCodingRoutes from './aiCoding/routes/aiCoding.routes';
 import aiCodingAdminRoutes from './aiCoding/routes/aiCoding.admin.routes';
+import securityRoutes from './security/routes/security.routes';
+import securityAdminRoutes from './security/routes/security.admin.routes';
+import devopsRoutes from './devops/routes/devops.routes';
+import devopsAdminRoutes from './devops/routes/devops.admin.routes';
 
 // Import middleware
 import { errorHandler } from './middleware/errorHandler';
@@ -247,6 +251,12 @@ export function createApp(): Application {
   app.use('/api/ai-coding/preview', featureDeploymentPreviewRoutes);
   app.use('/api/ai-coding', authenticateToken, requireCandidate, aiCodingRoutes);
   app.use('/api/admin/ai-coding', apiLimiter, authenticateToken, requireAdmin, aiCodingAdminRoutes);
+  // AETHER Security Round (candidate + admin). Candidate router applies its own assessment limiter.
+  app.use('/api/security', authenticateToken, requireCandidate, securityRoutes);
+  app.use('/api/admin/security', apiLimiter, authenticateToken, requireAdmin, securityAdminRoutes);
+  // AETHER DevOps Round (candidate + admin). Candidate router applies its own assessment limiter.
+  app.use('/api/devops', authenticateToken, requireCandidate, devopsRoutes);
+  app.use('/api/admin/devops', apiLimiter, authenticateToken, requireAdmin, devopsAdminRoutes);
   app.use('/api/coding', apiLimiter, authenticateToken, requireCandidate, codingRoutes);
   app.use('/api/admin/coding', apiLimiter, authenticateToken, requireAdmin, codingAdminRoutes);
 

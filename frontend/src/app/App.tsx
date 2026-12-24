@@ -99,6 +99,16 @@ const AiCodingDashboardPage = lazy(() => import('./features/ai-coding/pages/AiCo
 const AiCodingWorkspacePage = lazy(() => import('./features/ai-coding/pages/AiCodingWorkspacePage').then(m => ({ default: m.AiCodingWorkspacePage })));
 const AiCodingResultPage = lazy(() => import('./features/ai-coding/pages/AiCodingResultPage').then(m => ({ default: m.AiCodingResultPage })));
 const AdminAiCodingPage = lazy(() => import('./features/ai-coding/pages/AdminAiCodingPage').then(m => ({ default: m.AdminAiCodingPage })));
+// AETHER Security Round
+const SecurityDashboardPage = lazy(() => import('./features/security/pages/SecurityDashboardPage').then(m => ({ default: m.SecurityDashboardPage })));
+const SecurityWorkspacePage = lazy(() => import('./features/security/pages/SecurityWorkspacePage').then(m => ({ default: m.SecurityWorkspacePage })));
+const SecurityResultPage = lazy(() => import('./features/security/pages/SecurityResultPage').then(m => ({ default: m.SecurityResultPage })));
+const AdminSecurityPage = lazy(() => import('./features/security/pages/AdminSecurityPage').then(m => ({ default: m.AdminSecurityPage })));
+// AETHER DevOps Round
+const DevOpsDashboardPage = lazy(() => import('./features/devops/pages/DevOpsDashboardPage').then(m => ({ default: m.DevOpsDashboardPage })));
+const DevOpsWorkspacePage = lazy(() => import('./features/devops/pages/DevOpsWorkspacePage').then(m => ({ default: m.DevOpsWorkspacePage })));
+const DevOpsResultPage = lazy(() => import('./features/devops/pages/DevOpsResultPage').then(m => ({ default: m.DevOpsResultPage })));
+const AdminDevOpsPage = lazy(() => import('./features/devops/pages/AdminDevOpsPage').then(m => ({ default: m.AdminDevOpsPage })));
 const AptitudeQuestionManager = lazy(() => import('../pages/admin/aptitude/QuestionManager'));
 const AptitudeTestManager = lazy(() => import('../pages/admin/aptitude/TestManager'));
 const AptitudeStudentManager = lazy(() => import('../pages/admin/aptitude/StudentManager'));
@@ -362,6 +372,14 @@ function AppContent() {
         <Route path="/ai-coding" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><AiCodingDashboardPage /></Suspense></ProtectedRoute>} />
         <Route path="/ai-coding/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><AiCodingResultPage /></Suspense></ProtectedRoute>} />
         <Route path="/ai-coding/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><AiCodingWorkspacePage /></Suspense></ProtectedRoute>} />
+        {/* AETHER Security Round */}
+        <Route path="/security" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><SecurityDashboardPage /></Suspense></ProtectedRoute>} />
+        <Route path="/security/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><SecurityResultPage /></Suspense></ProtectedRoute>} />
+        <Route path="/security/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><SecurityWorkspacePage /></Suspense></ProtectedRoute>} />
+        {/* AETHER DevOps Round */}
+        <Route path="/devops" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DevOpsDashboardPage /></Suspense></ProtectedRoute>} />
+        <Route path="/devops/attempts/:attemptId/result" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DevOpsResultPage /></Suspense></ProtectedRoute>} />
+        <Route path="/devops/attempts/:attemptId" element={<ProtectedRoute><Suspense fallback={<PageLoader />}><DevOpsWorkspacePage /></Suspense></ProtectedRoute>} />
         {/* AETHER Coding module */}
         <Route path="/coding" element={
           <ProtectedRoute>
@@ -606,6 +624,20 @@ function AppContent() {
           <AdminRoute>
             <Suspense fallback={<PageLoader />}>
               <AdminAiCodingPage />
+            </Suspense>
+          </AdminRoute>
+        } />
+        <Route path="/admin/security" element={
+          <AdminRoute>
+            <Suspense fallback={<PageLoader />}>
+              <AdminSecurityPage />
+            </Suspense>
+          </AdminRoute>
+        } />
+        <Route path="/admin/devops" element={
+          <AdminRoute>
+            <Suspense fallback={<PageLoader />}>
+              <AdminDevOpsPage />
             </Suspense>
           </AdminRoute>
         } />

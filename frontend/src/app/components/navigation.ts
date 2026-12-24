@@ -52,6 +52,8 @@ export const candidateNavigation: NavItem[] = [
   { name: 'Feature Deployment', path: '/feature-deployment', group: 'ASSESS', description: 'Extend existing projects without breaking them' },
   { name: 'Database Round', path: '/database-round', group: 'ASSESS', description: 'SQL queries, optimization, database design and normalization' },
   { name: 'AI Coding Round', path: '/ai-coding', group: 'ASSESS', description: 'Repair an existing project, then implement a new feature' },
+  { name: 'Security Round', path: '/security', group: 'ASSESS', description: 'Find security vulnerabilities and remediate insecure code' },
+  { name: 'DevOps Round', path: '/devops', group: 'ASSESS', description: 'Solve Linux, Git, Docker, CI/CD, Kubernetes and deployment tasks in a virtual terminal' },
   { name: 'AI Mock Interview', path: '/interview', group: 'ASSESS', description: 'Adaptive role-based mock interviews' },
 
   // CAREER
@@ -83,6 +85,8 @@ export const adminNavigation: NavItem[] = [
   { name: 'Feature Deployment', path: '/admin/feature-deployment' },
   { name: 'Database Round', path: '/admin/database-round' },
   { name: 'AI Coding Round', path: '/admin/ai-coding' },
+  { name: 'Security Round', path: '/admin/security' },
+  { name: 'DevOps Round', path: '/admin/devops' },
   { name: 'Career & Market', path: '/admin/careers' },
   { name: 'Learning Content', path: '/admin/learning-content' },
   { name: 'Billing', path: '/admin/billing' },
@@ -142,6 +146,8 @@ export const IMMERSIVE_ROUTE_PATTERNS: RegExp[] = [
   /^\/feature-deployment\/attempts\//,
   /^\/database-round\/attempts\//,
   /^\/ai-coding\/attempts\//,
+  /^\/security\/attempts\//,
+  /^\/devops\/attempts\//,
   /^\/aptitude\/attempts\//,
 ];
 

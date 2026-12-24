@@ -100,10 +100,44 @@ export function formatDuration(seconds: number | null): string {
  * Build the search query from the topic, level and learning goal (spec §41).
  * Examples: "Python variables beginner tutorial".
  */
-export function buildSearchQuery(topic: Pick<ILearningTopic, 'title' | 'level'>, learningGoal?: string): string {
+export function buildSearchQuery(
+  topic: Pick<ILearningTopic, 'title' | 'level'> & { group?: string },
+  learningGoal?: string,
+): string {
   const levelWord = topic.level === 'beginner' ? 'beginner' : topic.level === 'advanced' ? 'advanced' : 'intermediate';
   const goal = learningGoal ? ` ${learningGoal}` : '';
-  return `${topic.title}${goal} ${levelWord} tutorial`;
+  // The subject/group gives the search course context, e.g.
+  // "DBMS SQL Joins beginner tutorial" instead of a bare "SQL".
+  const group = topic.group && topic.group !== 'General' ? `${topic.group} ` : '';
+  return `${group}${topic.title}${goal} ${levelWord} tutorial`;
+}
+
+/** Supported fallback when the YouTube API is unavailable: an official YouTube search URL. */
+export function youtubeFallbackSearchUrl(topic: Pick<ILearningTopic, 'title' | 'level'> & { group?: string }): string {
+  const query = buildSearchQuery(topic);
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+}
+
+/** Classify a YouTube API error so the UI can explain it honestly. */
+export function classifyYoutubeError(err: any): { kind: 'quota' | 'invalid-key' | 'unavailable' | 'other'; message: string } {
+  const reason = String(err?.response?.data?.error?.errors?.[0]?.reason || err?.response?.data?.error?.status || '');
+  const status = Number(err?.response?.status || 0);
+  if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') {
+    return { kind: 'quota', message: 'YouTube API quota exceeded — keeping previously stored videos.' };
+  }
+  if (
+    reason === 'keyInvalid' || reason === 'accessNotConfigured' || reason === 'ipRefererBlocked' ||
+    reason === 'forbidden' || status === 400 || status === 401 || status === 403
+  ) {
+    return {
+      kind: 'invalid-key',
+      message: 'YouTube Data API rejected the configured key. Check YOUTUBE_API_KEY and that YouTube Data API v3 is enabled for the project.',
+    };
+  }
+  if (status === 404 || reason === 'videoNotFound' || reason === 'notFound') {
+    return { kind: 'unavailable', message: 'YouTube reports this video is unavailable.' };
+  }
+  return { kind: 'other', message: `YouTube API error: ${err?.message || 'request failed'}` };
 }
 
 function tokenize(text: string): string[] {
@@ -274,8 +308,7 @@ export async function fetchCandidates(query: string, options: { maxResults?: num
       order: 'relevance',
     });
   } catch (err: any) {
-    const reason = err?.response?.data?.error?.errors?.[0]?.reason;
-    if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') throw new YoutubeQuotaError();
+    if (classifyYoutubeError(err).kind === 'quota') throw new YoutubeQuotaError();
     throw err;
   }
 
@@ -290,8 +323,7 @@ export async function fetchCandidates(query: string, options: { maxResults?: num
       id: ids.join(','),
     });
   } catch (err: any) {
-    const reason = err?.response?.data?.error?.errors?.[0]?.reason;
-    if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') throw new YoutubeQuotaError();
+    if (classifyYoutubeError(err).kind === 'quota') throw new YoutubeQuotaError();
     throw err;
   }
 
@@ -353,7 +385,7 @@ export async function refreshTopicVideos(topic: ILearningTopic, options: { maxRe
     };
   }
 
-  const query = buildSearchQuery(topic, (topic as any).learningGoal);
+  const query = buildSearchQuery(topic as any, (topic as any).learningGoal);
   const keep = options.keep ?? 4;
 
   let candidates: IVideoCandidate[];
@@ -363,8 +395,13 @@ export async function refreshTopicVideos(topic: ILearningTopic, options: { maxRe
     if (err instanceof YoutubeQuotaError) {
       return { topicSlug: slug, searched: true, candidates: 0, stored: 0, deactivated: 0, reason: 'YouTube API quota exceeded — keeping previously stored videos.', top: null };
     }
+    const info = classifyYoutubeError(err);
     logger.warn(`YouTube fetch failed for "${slug}": ${err?.message}`);
-    return { topicSlug: slug, searched: true, candidates: 0, stored: 0, deactivated: 0, reason: `YouTube API error: ${err?.message}`, top: null };
+    return {
+      topicSlug: slug, searched: true, candidates: 0, stored: 0, deactivated: 0,
+      reason: info.kind === 'other' ? `YouTube API error: ${err?.message}` : info.message,
+      top: null,
+    };
   }
 
   if (candidates.length === 0) {
@@ -542,4 +579,76 @@ export async function validateStoredVideos(limit = 50): Promise<{ checked: numbe
   }
 
   return { checked: videos.length, deactivated };
+}
+
+
+// ── On-demand refresh with quota/caching guards ───────────────────────────────
+
+/**
+ * In-memory cooldowns. Stored video metadata is the cache; these timestamps
+ * prevent a student request from repeatedly calling the YouTube API when it
+ * failed, hit quota, or was just refreshed.
+ */
+const lastAttemptByTopic = new Map<string, number>();
+let quotaBlockedUntil = 0;
+
+export const ON_DEMAND_COOLDOWN_MS = 10 * 60 * 1000;
+export const ON_DEMAND_FRESH_MS = 24 * 60 * 60 * 1000;
+export const QUOTA_COOLDOWN_MS = 60 * 60 * 1000;
+
+/** Reset in-memory guards (tests only). */
+export function resetYoutubeGuards(): void {
+  lastAttemptByTopic.clear();
+  quotaBlockedUntil = 0;
+}
+
+export interface IOnDemandResult {
+  refreshed: boolean;
+  skippedReason?: string;
+  reason?: string;
+  stored?: number;
+  configured: boolean;
+}
+
+/**
+ * Fetch and store videos for one topic when the stored set is missing or older
+ * than 24 hours. Safe to call from a student-facing page:
+ *  - respects YOUTUBE_API_KEY configuration
+ *  - caches stored videos (no repeated API calls within 24h)
+ *  - limits attempts to once per 10 minutes per topic
+ *  - stops for an hour after a quota error
+ */
+export async function maybeRefreshTopicVideos(
+  topic: ILearningTopic,
+  options: { force?: boolean; now?: number } = {},
+): Promise<IOnDemandResult> {
+  const now = options.now ?? Date.now();
+  if (!isYoutubeConfigured()) {
+    return { refreshed: false, configured: false, skippedReason: 'YOUTUBE_API_KEY is not configured.' };
+  }
+  if (now < quotaBlockedUntil) {
+    return { refreshed: false, configured: true, skippedReason: 'YouTube quota cooldown is active — using stored videos.' };
+  }
+  const lastAttempt = lastAttemptByTopic.get(topic.slug) || 0;
+  if (now - lastAttempt < ON_DEMAND_COOLDOWN_MS) {
+    return { refreshed: false, configured: true, skippedReason: 'A refresh ran recently — using stored videos.' };
+  }
+
+  if (!options.force) {
+    const newest = await LearningVideo.findOne({ topicSlug: topic.slug, active: true })
+      .sort({ fetchedAt: -1 }).select('fetchedAt').lean();
+    if (newest?.fetchedAt && now - new Date(newest.fetchedAt).getTime() < ON_DEMAND_FRESH_MS) {
+      return { refreshed: false, configured: true, skippedReason: 'Stored videos are fresh.' };
+    }
+  }
+
+  lastAttemptByTopic.set(topic.slug, now);
+  const result = await refreshTopicVideos(topic);
+  if (result.reason?.includes('quota')) quotaBlockedUntil = now + QUOTA_COOLDOWN_MS;
+  return {
+    refreshed: result.stored > 0,
+    configured: true,
+    stored: result.stored,
+    reason: result.reason,
+  };
 }

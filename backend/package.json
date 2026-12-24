@@ -26,6 +26,9 @@
     "seed:feature-deployment": "ts-node src/scripts/seedFeatureDeployment.ts",
     "seed:database-round": "ts-node src/scripts/seedDatabaseRound.ts",
     "seed:ai-coding": "ts-node src/scripts/seedAiCoding.ts",
+
+    "seed:security": "ts-node src/scripts/seedSecurity.ts",
+    "seed:devops": "ts-node src/scripts/seedDevOps.ts",
     "jobs:smoke": "npm run build && node scripts/jobsProviderSmoke.js"
   },
   "dependencies": {

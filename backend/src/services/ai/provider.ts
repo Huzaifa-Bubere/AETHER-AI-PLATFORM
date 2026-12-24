@@ -8,7 +8,7 @@ export class AIUnavailableError extends Error {
 
 const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta/models';
 
-export function generationModel() { return process.env.GEMINI_MODEL || 'gemini-3.6-flash'; }
+export function generationModel() { return process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite'; }
 
 /**
  * Stable models to try when the configured model is rate-limited (429) or
@@ -21,12 +21,13 @@ export function generationFallbackModels(): string[] {
   const raw = process.env.AI_FALLBACK_MODELS;
   if (raw !== undefined) return raw.split(',').map((s) => s.trim()).filter(Boolean);
   // Chosen by measurement on this deployment, not by reputation: the model list is
-  // not a promise. Measured with the real request shape — the 2.5 family answered
-  // 404 despite being listed, the "-latest"/3.7/3.8 aliases answered 503, and
-  // gemini-3.5-flash answered 200 but took up to 112s, so it can never finish
-  // inside a per-attempt budget and only wastes a call. Latency matters as much as
-  // availability for a fallback. Override with AI_FALLBACK_MODELS.
-  return ['gemini-3.1-flash-lite'];
+  // not a promise. Measured on 2026-12-22 with the real request shape —
+  // gemini-3.6-flash answered 503 or hung past 25s, gemini-flash-latest and
+  // gemini-3.7-flash answered 503, gemini-2.5-flash-lite answered 404, while the
+  // flash-lite models answered 200 in ~1s. Latency matters as much as availability
+  // for a fallback, because a slow model never finishes inside the budget.
+  // Override with AI_FALLBACK_MODELS.
+  return ['gemini-3.5-flash-lite'];
 }
 
 function modelName(name: string) {
@@ -138,6 +139,7 @@ async function requestModel(
   let lastStatus: number | undefined;
   let lastCode: string | undefined;
   let lastModel = model;
+  const triedModels = new Set<string>();
   let requestIsWrong = false;
 
   // The FIRST attempt keeps each caller's own timeout in full — a long generation
@@ -158,6 +160,7 @@ async function requestModel(
         ? Math.max(1000, Math.min(timeout, budget - elapsed))
         : timeout;
       firstAttemptDone = true;
+      triedModels.add(candidate);
       try {
         return await postModel(candidate, operation, body, attemptTimeout, key);
       } catch (error: any) {
@@ -196,7 +199,7 @@ async function requestModel(
     rateLimited: lastStatus === 429,
     overloaded: lastStatus === 503,
     modelNotFound: lastStatus === 404,
-    modelsTried: candidates.length,
+    modelsTried: triedModels.size,
   });
   throw new AIUnavailableError(
     lastStatus === 429

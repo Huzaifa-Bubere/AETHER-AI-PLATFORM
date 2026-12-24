@@ -58,7 +58,7 @@ class CodingExplanationService {
     if (!client) return fallback;
 
     try {
-      const model = client.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-3.6-flash' });
+      const model = client.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite' });
 
       const evidence = {
         problem: { title: problem.title, difficulty: problem.difficulty, category: problem.category },
@@ -257,7 +257,7 @@ Respond with ONLY valid JSON in this exact shape:
     if (!client) return fallback;
 
     try {
-      const model = client.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-3.6-flash' });
+      const model = client.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite' });
 
       const evidence = {
         problem: { title: problem.title, statement: problem.description, difficulty: problem.difficulty, category: problem.category },
